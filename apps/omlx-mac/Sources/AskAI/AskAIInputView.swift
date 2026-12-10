@@ -14,6 +14,7 @@ enum AskAIInputCommand {
     case stop
     case newConversation
     case copyLastAnswer
+    case captureScreenshot
     case escape
     case suggestionUp
     case suggestionDown
@@ -178,6 +179,9 @@ struct AskAIInputView: NSViewRepresentable {
                 return true
             case ([.command, .shift], "c"):
                 parent.onCommand(.copyLastAnswer)
+                return true
+            case ([.command, .shift], "s"):
+                parent.onCommand(.captureScreenshot)
                 return true
             // The panel is often key while oMLX is not the active app, so the
             // Edit menu may not see these. Route them to the text view.

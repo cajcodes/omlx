@@ -561,6 +561,25 @@ private struct TextAdvancedSection: View {
                 Row(label: AskAIScreenStrings.autoCopy, sublabel: AskAIScreenStrings.autoCopySub) {
                     RowSwitch(isOn: $store.prefs.defaultAutoCopy)
                 }
+                Row(
+                    label: String(localized: "askai.row.screenshot_mode",
+                                  defaultValue: "Screenshot Capture",
+                                  comment: "Row label for the Ask AI screenshot button mode"),
+                    sublabel: String(localized: "askai.row.screenshot_mode.sub",
+                                     defaultValue: "How the screenshot button in the Ask AI bar captures your screen.",
+                                     comment: "Sublabel for the Ask AI screenshot capture mode picker")
+                ) {
+                    Popup(selection: $store.prefs.screenshotMode, width: .controlMedium, options: [
+                        (AskAIScreenshotMode.selection,
+                         String(localized: "askai.screenshot_mode.selection",
+                                defaultValue: "Interactive Area",
+                                comment: "Screenshot mode option: select an area interactively")),
+                        (AskAIScreenshotMode.fullScreen,
+                         String(localized: "askai.screenshot_mode.full_screen",
+                                defaultValue: "Full Screen",
+                                comment: "Screenshot mode option: capture the full display")),
+                    ])
+                }
                 FreeRow(isLast: true) {
                     PromptField(text: $store.prefs.defaultSystemPrompt,
                                 placeholder: String(localized: "askai.prompt.default_placeholder",

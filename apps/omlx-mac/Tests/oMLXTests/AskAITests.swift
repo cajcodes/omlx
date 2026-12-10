@@ -699,6 +699,101 @@ final class AskAITests: XCTestCase {
         XCTAssertFalse(controller.effectiveAllowThinking)
     }
 
+    func testScreenshotModeDecodesLeniently() throws {
+        let missing = try JSONDecoder().decode(AskAIPrefs.self, from: Data(#"{}"#.utf8))
+        XCTAssertEqual(missing.screenshotMode, .selection)
+
+        let bad = try JSONDecoder().decode(AskAIPrefs.self, from: Data(#"{"screenshotMode":"window"}"#.utf8))
+        XCTAssertEqual(bad.screenshotMode, .selection)
+
+        var prefs = AskAIPrefs()
+        prefs.screenshotMode = .fullScreen
+        let roundTrip = try JSONDecoder().decode(AskAIPrefs.self, from: JSONEncoder().encode(prefs))
+        XCTAssertEqual(roundTrip.screenshotMode, .fullScreen)
+    }
+
+    @MainActor
+    func testScreenshotCaptureGatingCancelAndLimit() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AskAITests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = AskAIStore(url: dir.appendingPathComponent("ask-ai.json"))
+        store.prefs.defaultModel = "text-only"
+        let controller = AskAIController(store: store)
+        controller.setAvailableModels([
+            AskAIController.ModelOption(id: "text-only", modelType: "llm"),
+            AskAIController.ModelOption(id: "vision-model", modelType: "vlm"),
+        ])
+
+        let sampleImage = await Self.makeTestImage()
+        let sample = try XCTUnwrap(sampleImage)
+        var captureCount = 0
+
+        // Non-VLM model is refused before capturing.
+        await controller.runScreenshotCapture(
+            selectionCapture: { captureCount += 1; return sample }
+        )
+        XCTAssertEqual(captureCount, 0)
+        XCTAssertTrue(controller.attachments.isEmpty)
+        XCTAssertEqual(controller.notice?.offersSettings, true)
+
+        // Cancelled interactive selection attaches nothing and clears the notice.
+        controller.selectSessionModel("vision-model")
+        await controller.runScreenshotCapture(selectionCapture: { nil })
+        XCTAssertTrue(controller.attachments.isEmpty)
+        XCTAssertNil(controller.notice)
+
+        // Full-screen mode checks Screen Recording access before capturing.
+        store.prefs.screenshotMode = .fullScreen
+        await controller.runScreenshotCapture(
+            fullScreenCapture: { sample },
+            screenAccessGranted: { false }
+        )
+        XCTAssertTrue(controller.attachments.isEmpty)
+        XCTAssertEqual(controller.notice?.offersScreenCaptureSettings, true)
+
+        // Attaching up to maxCount succeeds; the next attempt is refused before capturing.
+        store.prefs.screenshotMode = .selection
+        for _ in 0..<AskAIImage.maxCount {
+            let created = await Self.makeTestImage()
+            let img = try XCTUnwrap(created)
+            await controller.runScreenshotCapture(selectionCapture: { img })
+        }
+        XCTAssertEqual(controller.attachments.count, AskAIImage.maxCount)
+        XCTAssertNil(controller.notice)
+
+        await controller.runScreenshotCapture(
+            selectionCapture: { captureCount += 1; return sample }
+        )
+        XCTAssertEqual(captureCount, 0)
+        XCTAssertEqual(controller.attachments.count, AskAIImage.maxCount)
+        XCTAssertNotNil(controller.notice)
+
+        // Clipboard helper inserts text into draft and reports an empty pasteboard.
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        controller.attachFromClipboard(pasteboard: pasteboard)
+        XCTAssertNotNil(controller.notice)
+
+        pasteboard.setString("copied snippet", forType: .string)
+        controller.attachFromClipboard(pasteboard: pasteboard)
+        XCTAssertEqual(controller.draft, "copied snippet")
+        XCTAssertNil(controller.notice)
+    }
+
+    private static func makeTestImage() async -> AskAIImage? {
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        )
+        guard let png = rep?.representation(using: .png, properties: [:]) else { return nil }
+        return await AskAIImage.make(from: .data(png))
+    }
+
     @MainActor
     private func waitUntilDone(_ conversation: AskAIConversation) async throws {
         let deadline = ContinuousClock.now + .seconds(5)

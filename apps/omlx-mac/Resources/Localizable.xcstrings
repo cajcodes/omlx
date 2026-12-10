@@ -55161,6 +55161,102 @@
         }
       }
     },
+    "askai.clipboard.help" : {
+      "comment" : "Tooltip on the Ask AI bar button that attaches image or text from the clipboard",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attach from Clipboard"
+          }
+        }
+      }
+    },
+    "askai.notice.clipboard_empty" : {
+      "comment" : "Shown when attaching from the clipboard finds no image or text",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nothing on the clipboard to attach."
+          }
+        }
+      }
+    },
+    "askai.notice.screen_permission" : {
+      "comment" : "Shown when full-screen capture is triggered without Screen Recording permission",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow Screen Recording for oMLX in System Settings to capture the full screen."
+          }
+        }
+      }
+    },
+    "askai.row.screenshot_mode" : {
+      "comment" : "Row label for the Ask AI screenshot button mode",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screenshot Capture"
+          }
+        }
+      }
+    },
+    "askai.row.screenshot_mode.sub" : {
+      "comment" : "Sublabel for the Ask AI screenshot capture mode picker",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "How the screenshot button in the Ask AI bar captures your screen."
+          }
+        }
+      }
+    },
+    "askai.screenshot.help" : {
+      "comment" : "Tooltip on the Ask AI bar button that captures a screenshot",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capture Screenshot (⇧⌘S)"
+          }
+        }
+      }
+    },
+    "askai.screenshot_mode.full_screen" : {
+      "comment" : "Screenshot mode option: capture the full display",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Full Screen"
+          }
+        }
+      }
+    },
+    "askai.screenshot_mode.selection" : {
+      "comment" : "Screenshot mode option: select an area interactively",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interactive Area"
+          }
+        }
+      }
+    },
     "askai.hotkey.recording" : {
       "comment" : "Hotkey recorder label while waiting for a key press",
       "extractionState" : "manual",

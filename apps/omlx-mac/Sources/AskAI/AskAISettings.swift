@@ -157,6 +157,11 @@ enum AskAIServerMode: String, Codable, Equatable, Sendable, CaseIterable {
     case remote
 }
 
+enum AskAIScreenshotMode: String, Codable, Equatable, Sendable, CaseIterable {
+    case selection
+    case fullScreen
+}
+
 /// Where Ask AI sends its requests: the server this app runs, or another oMLX server.
 struct AskAIEndpoint: Equatable, Sendable {
     /// Port a bare remote address uses: oMLX's default, or 443 for `https`.
@@ -260,6 +265,7 @@ struct AskAIPrefs: Codable, Equatable, Sendable {
     /// Return sends and Shift-Return inserts the newline. Command-Return
     /// sends either way.
     var sendOnEnter = false
+    var screenshotMode = AskAIScreenshotMode.selection
     var serverMode = AskAIServerMode.thisMac
     /// What the user typed for the other server: `host`, `host:port`, or
     /// `http(s)://host[:port]`. Its API key lives in the Keychain, not here.
@@ -288,6 +294,7 @@ struct AskAIPrefs: Codable, Equatable, Sendable {
         gpuPowerLimitWatts = c.lenient(Int.self, .gpuPowerLimitWatts) ?? fallback.gpuPowerLimitWatts
         talk = c.lenient(TalkPrefs.self, .talk) ?? fallback.talk
         sendOnEnter = c.lenient(Bool.self, .sendOnEnter) ?? fallback.sendOnEnter
+        screenshotMode = c.lenient(AskAIScreenshotMode.self, .screenshotMode) ?? fallback.screenshotMode
         serverMode = c.lenient(AskAIServerMode.self, .serverMode) ?? fallback.serverMode
         remoteAddress = c.lenient(String.self, .remoteAddress) ?? fallback.remoteAddress
         promptDefaultsApplied = c.lenient(Bool.self, .promptDefaultsApplied) ?? false

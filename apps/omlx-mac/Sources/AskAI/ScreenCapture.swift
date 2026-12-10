@@ -64,6 +64,35 @@ enum ScreenCapture {
         return out
     }
 
+    /// Interactive area selection via macOS screencapture. Returns nil when cancelled.
+    static func captureSelection(maxPixelSize: Int = AskAIImage.maxPixelSize) async throws -> AskAIImage? {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("omlx-askai-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        try await runInteractiveCapture(outputURL: tempURL)
+        guard FileManager.default.fileExists(atPath: tempURL.path) else { return nil }
+        guard let out = await AskAIImage.make(from: .file(tempURL), maxPixelSize: maxPixelSize) else {
+            throw ScreenCaptureError.encoding
+        }
+        return out
+    }
+
+    private static func runInteractiveCapture(outputURL: URL) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            process.arguments = ["-i", "-x", outputURL.path]
+            process.terminationHandler = { _ in
+                continuation.resume()
+            }
+            do {
+                try process.run()
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+
     // Lossless, so the image is JPEG-encoded only once.
     private static func png(_ image: CGImage) -> Data? {
         let data = NSMutableData()

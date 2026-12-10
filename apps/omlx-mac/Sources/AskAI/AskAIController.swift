@@ -12,6 +12,7 @@ final class AskAIController {
     struct Notice: Equatable {
         let text: String
         var offersSettings = false
+        var offersScreenCaptureSettings = false
     }
 
     struct ModelOption: Equatable, Identifiable, Sendable {
@@ -83,6 +84,7 @@ final class AskAIController {
     /// Pastes whose images are still being checked or encoded.
     @ObservationIgnored private var loadingAttachments = 0
     @ObservationIgnored private var submitAfterAttachments = false
+    @ObservationIgnored private var isCapturingScreenshot = false
     private var suggestionsDismissed = false
 
     init(store: AskAIStore = AskAIStore()) {
@@ -188,6 +190,7 @@ final class AskAIController {
 
     /// Called by the panel controller on every hide, whatever the cause.
     func panelDidHide() {
+        guard !isCapturingScreenshot else { return }
         lastClosedAt = Date()
     }
 
@@ -289,6 +292,7 @@ final class AskAIController {
             resetConversation()
             notice = nil
         case .copyLastAnswer: copyLastAnswer()
+        case .captureScreenshot: captureScreenshot()
         case .escape: escape()
         case .suggestionUp: moveSuggestion(by: -1)
         case .suggestionDown: moveSuggestion(by: 1)
@@ -537,7 +541,103 @@ final class AskAIController {
         Notice(text: AskAIPresetValidation.missingModel.message, offersSettings: true)
     }
 
+    private static var tooManyImagesNotice: Notice {
+        Notice(text: String(
+            localized: "askai.notice.too_many_images",
+            defaultValue: "You can attach up to \(AskAIImage.maxCount) images.",
+            comment: "Shown when more images are pasted than the Ask AI limit"
+        ))
+    }
+
+    private static var screenCapturePermissionNotice: Notice {
+        Notice(
+            text: String(
+                localized: "askai.notice.screen_permission",
+                defaultValue: "Allow Screen Recording for oMLX in System Settings to capture the full screen.",
+                comment: "Shown when full-screen capture is triggered without Screen Recording permission"
+            ),
+            offersScreenCaptureSettings: true
+        )
+    }
+
     // MARK: - Attachments
+
+    func captureScreenshot() {
+        Task { await runScreenshotCapture() }
+    }
+
+    func runScreenshotCapture(
+        selectionCapture: () async throws -> AskAIImage? = { try await ScreenCapture.captureSelection() },
+        fullScreenCapture: () async throws -> AskAIImage = { try await ScreenCapture.capture() },
+        screenAccessGranted: () -> Bool = { ScreenCaptureAccess.isGranted }
+    ) async {
+        guard !conversation.isStreaming, !isCapturingScreenshot else { return }
+        notice = nil
+        guard attachments.count < AskAIImage.maxCount else {
+            notice = Self.tooManyImagesNotice
+            return
+        }
+        guard let model = imageTargetModel() else { return }
+        isCapturingScreenshot = true
+        defer { isCapturingScreenshot = false }
+        if let refusal = await imageRefusal(model: model) {
+            notice = refusal
+            return
+        }
+        switch store.prefs.screenshotMode {
+        case .selection:
+            let wasVisible = isPanelVisible
+            if wasVisible { panel?.hide() }
+            let captured: Result<AskAIImage?, Error>
+            do {
+                captured = .success(try await selectionCapture())
+            } catch {
+                captured = .failure(error)
+            }
+            if wasVisible {
+                panel?.show(animated: false)
+                inputFocus.focus()
+            }
+            switch captured {
+            case .success(let image?):
+                appendAttachment(image)
+            case .success(nil):
+                break
+            case .failure(let error):
+                notice = Notice(text: error.localizedDescription)
+            }
+        case .fullScreen:
+            guard screenAccessGranted() else {
+                notice = Self.screenCapturePermissionNotice
+                return
+            }
+            do {
+                appendAttachment(try await fullScreenCapture())
+            } catch {
+                notice = Notice(text: error.localizedDescription)
+            }
+        }
+    }
+
+    func attachFromClipboard(pasteboard: NSPasteboard = .general) {
+        guard !conversation.isStreaming else { return }
+        if attachImages(from: pasteboard) { return }
+        if let text = pasteboard.string(forType: .string), !text.isEmpty {
+            if draft.isEmpty || draft.last?.isWhitespace == true {
+                draft += text
+            } else {
+                draft += "\n" + text
+            }
+            notice = nil
+            inputFocus.focus()
+            return
+        }
+        notice = Notice(text: String(
+            localized: "askai.notice.clipboard_empty",
+            defaultValue: "Nothing on the clipboard to attach.",
+            comment: "Shown when attaching from the clipboard finds no image or text"
+        ))
+    }
 
     /// Handles a paste that carries images. Returns false to let the text
     /// view paste normally. Images attach only when the model the next send
@@ -557,17 +657,19 @@ final class AskAIController {
             }
             for source in sources {
                 guard let image = await AskAIImage.make(from: source) else { continue }
-                guard attachments.count < AskAIImage.maxCount else {
-                    notice = Notice(text: String(
-                        localized: "askai.notice.too_many_images",
-                        defaultValue: "You can attach up to \(AskAIImage.maxCount) images.",
-                        comment: "Shown when more images are pasted than the Ask AI limit"
-                    ))
-                    break
-                }
-                attachments.append(image)
+                guard appendAttachment(image) else { break }
             }
         }
+        return true
+    }
+
+    @discardableResult
+    private func appendAttachment(_ image: AskAIImage) -> Bool {
+        guard attachments.count < AskAIImage.maxCount else {
+            notice = Self.tooManyImagesNotice
+            return false
+        }
+        attachments.append(image)
         return true
     }
 

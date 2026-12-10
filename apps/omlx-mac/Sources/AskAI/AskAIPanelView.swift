@@ -122,17 +122,46 @@ struct AskAIPanelView: View {
                 )
                 .frame(height: inputHeight)
             }
-            if !conversation.isStreaming, controller.store.prefs.talk.enabled {
-                Button {
-                    controller.switchToVoice()
-                } label: {
-                    Image(systemName: "mic")
-                        .font(.system(size: 16))
-                        .foregroundStyle(theme.textSecondary)
+            if !conversation.isStreaming {
+                HStack(spacing: 8) {
+                    Button {
+                        controller.captureScreenshot()
+                    } label: {
+                        Image(systemName: "camera.viewfinder")
+                            .font(.system(size: 15))
+                            .foregroundStyle(theme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(String(localized: "askai.screenshot.help",
+                                 defaultValue: "Capture Screenshot (⇧⌘S)",
+                                 comment: "Tooltip on the Ask AI bar button that captures a screenshot"))
+
+                    Button {
+                        controller.attachFromClipboard()
+                    } label: {
+                        Image(systemName: "paperclip")
+                            .font(.system(size: 15))
+                            .foregroundStyle(theme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(String(localized: "askai.clipboard.help",
+                                 defaultValue: "Attach from Clipboard",
+                                 comment: "Tooltip on the Ask AI bar button that attaches image or text from the clipboard"))
+
+                    if controller.store.prefs.talk.enabled {
+                        Button {
+                            controller.switchToVoice()
+                        } label: {
+                            Image(systemName: "mic")
+                                .font(.system(size: 16))
+                                .foregroundStyle(theme.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(String(localized: "askai.voice.help", defaultValue: "Talk Instead",
+                                     comment: "Tooltip on the Ask AI bar button that switches to the voice card"))
+                    }
                 }
-                .buttonStyle(.plain)
-                .help(String(localized: "askai.voice.help", defaultValue: "Talk Instead",
-                             comment: "Tooltip on the Ask AI bar button that switches to the voice card"))
+                .padding(.top, 2)
             }
             if conversation.isStreaming {
                 Button {
@@ -163,6 +192,15 @@ struct AskAIPanelView: View {
             if notice.offersSettings {
                 Button(AskAIStrings.openSettings) { controller.openSettings() }
                     .buttonStyle(.omlx(.normal, size: .small))
+            }
+            if notice.offersScreenCaptureSettings {
+                Button(String(localized: "askai.screen.guide.open_settings",
+                              defaultValue: "Open System Settings",
+                              comment: "Button that opens the macOS screen recording privacy settings")) {
+                    ScreenCaptureAccess.request()
+                    ScreenCaptureAccess.openSystemSettings()
+                }
+                .buttonStyle(.omlx(.normal, size: .small))
             }
         }
         .padding(.horizontal, 16)
