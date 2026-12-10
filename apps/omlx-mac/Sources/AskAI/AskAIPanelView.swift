@@ -30,8 +30,9 @@ struct AskAIPanelView: View {
     @Environment(\.omlxTheme) private var theme
     @State private var inputHeight: CGFloat = 22
     @State private var transcriptHeight: CGFloat = 0
-    /// Panel height minus the transcript: input, attachments, notices,
-    /// suggestions, and footer. The transcript gets what is left.
+    @State private var historyHeight: CGFloat = 120
+    /// Panel height minus the transcript or history list: input, attachments,
+    /// notices, suggestions, and footer. The scrollable body gets what is left.
     @State private var chromeHeight: CGFloat = 100
     @State private var scrollPosition = ScrollPosition(edge: .bottom)
     /// Follows streamed text until the user scrolls up, then again once
@@ -59,7 +60,10 @@ struct AskAIPanelView: View {
                 separator
                 noticeRow(notice)
             }
-            if !conversation.isEmpty {
+            if controller.showsHistory {
+                separator
+                historySection
+            } else if !conversation.isEmpty {
                 separator
                 transcript
             }
@@ -81,7 +85,14 @@ struct AskAIPanelView: View {
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { total in
             chrome.heightChanged(total)
-            let rest = total - (conversation.isEmpty ? 0 : transcriptFrameHeight)
+            let bodyHeight: CGFloat = if controller.showsHistory {
+                historyFrameHeight
+            } else if !conversation.isEmpty {
+                transcriptFrameHeight
+            } else {
+                0
+            }
+            let rest = total - bodyHeight
             if abs(rest - chromeHeight) > 0.5 { chromeHeight = rest }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -247,6 +258,117 @@ struct AskAIPanelView: View {
         .padding(.horizontal, 6)
     }
 
+    // MARK: History
+
+    private var historyFrameHeight: CGFloat {
+        min(max(historyHeight, 96), max(controller.maxPanelHeight - chromeHeight, 120))
+    }
+
+    private var historySection: some View {
+        let items = controller.filteredHistory
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.textTertiary)
+                    TextField(
+                        String(localized: "askai.history.search",
+                               defaultValue: "Search history…",
+                               comment: "Placeholder in the Ask AI history search field"),
+                        text: $controller.historyQuery
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.omlxText(DesignTokens.FontSize.callout))
+                    if !controller.historyQuery.isEmpty {
+                        Button {
+                            controller.historyQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(theme.separator.opacity(0.25))
+                )
+
+                Button {
+                    controller.handle(.newConversation)
+                    controller.inputFocus.focus()
+                } label: {
+                    Label(
+                        String(localized: "askai.history.new",
+                               defaultValue: "New",
+                               comment: "Button in Ask AI history to start a new conversation"),
+                        systemImage: "square.and.pencil"
+                    )
+                    .font(.omlxText(DesignTokens.FontSize.subheadline))
+                }
+                .buttonStyle(.omlx(.normal, size: .small))
+
+                if !controller.history.summaries.isEmpty {
+                    Button {
+                        controller.clearHistory()
+                    } label: {
+                        Text(String(localized: "askai.history.clear",
+                                    defaultValue: "Clear",
+                                    comment: "Button in Ask AI history to delete all saved conversations"))
+                            .font(.omlxText(DesignTokens.FontSize.subheadline))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(theme.textTertiary)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+
+            separator
+
+            ScrollView {
+                if items.isEmpty {
+                    Text(controller.history.summaries.isEmpty
+                         ? String(localized: "askai.history.empty",
+                                  defaultValue: "No saved conversations yet.",
+                                  comment: "Empty state in the Ask AI history list")
+                         : String(localized: "askai.history.no_matches",
+                                  defaultValue: "No matching conversations.",
+                                  comment: "Empty state when the Ask AI history search matches nothing"))
+                        .font(.omlxText(DesignTokens.FontSize.callout))
+                        .foregroundStyle(theme.textTertiary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 24)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height + 44 } action: { historyHeight = $0 }
+                } else {
+                    LazyVStack(spacing: 2) {
+                        ForEach(items) { summary in
+                            HistoryRow(
+                                summary: summary,
+                                isActive: summary.id == controller.currentSessionID,
+                                onSelect: {
+                                    Task { await controller.openHistorySession(summary.id) }
+                                },
+                                onDelete: {
+                                    controller.deleteHistorySession(summary.id)
+                                }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height + 44 } action: { historyHeight = $0 }
+                }
+            }
+            .padding(.horizontal, 6)
+        }
+        .frame(height: historyFrameHeight)
+    }
+
     // MARK: Footer
 
     private var footer: some View {
@@ -273,6 +395,16 @@ struct AskAIPanelView: View {
             Text(hintText)
                 .foregroundStyle(theme.textTertiary)
                 .lineLimit(1)
+            Button {
+                controller.toggleHistory()
+            } label: {
+                Image(systemName: "clock.arrow.circlepath")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(controller.showsHistory ? theme.accent : theme.textTertiary)
+            .help(String(localized: "askai.history.help",
+                         defaultValue: "History (⌘Y)",
+                         comment: "Tooltip on the Ask AI footer button that toggles saved conversation history"))
             Button {
                 controller.openSettings()
             } label: {
@@ -692,5 +824,75 @@ private struct ThinkingView: View {
             .font(.omlxText(DesignTokens.FontSize.callout, weight: .medium))
             .foregroundStyle(theme.textSecondary)
         }
+    }
+}
+
+private struct HistoryRow: View {
+    let summary: AskAIHistorySummary
+    let isActive: Bool
+    let onSelect: () -> Void
+    let onDelete: () -> Void
+
+    @State private var isHovered = false
+    @Environment(\.omlxTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(summary.title)
+                        .font(.omlxText(DesignTokens.FontSize.body, weight: .medium))
+                        .foregroundStyle(theme.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(summary.updatedAt, format: .relative(presentation: .named))
+                        .font(.omlxText(DesignTokens.FontSize.subheadline))
+                        .foregroundStyle(theme.textTertiary)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 6) {
+                    if let command = summary.command {
+                        Text("/\(command)")
+                            .font(.omlxMono(DesignTokens.FontSize.subheadline, weight: .medium))
+                            .foregroundStyle(theme.accent)
+                    }
+                    Text(summary.model)
+                        .font(.omlxText(DesignTokens.FontSize.subheadline))
+                        .foregroundStyle(theme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if !summary.snippet.isEmpty, summary.snippet != summary.title {
+                        Text("·")
+                            .foregroundStyle(theme.textTertiary)
+                        Text(summary.snippet)
+                            .font(.omlxText(DesignTokens.FontSize.subheadline))
+                            .foregroundStyle(theme.textTertiary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onSelect)
+
+            Button(action: onDelete) {
+                Image(systemName: "trash")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.textTertiary)
+                    .padding(4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(isHovered ? 1 : 0.45)
+            .help(String(localized: "askai.history.delete",
+                         defaultValue: "Delete conversation",
+                         comment: "Tooltip on the delete button of a saved Ask AI conversation"))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isActive ? theme.accentSoft : (isHovered ? theme.separator.opacity(0.25) : .clear))
+        )
+        .onHover { isHovered = $0 }
     }
 }

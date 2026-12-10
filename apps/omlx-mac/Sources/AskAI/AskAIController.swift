@@ -41,6 +41,7 @@ final class AskAIController {
     }
 
     let store: AskAIStore
+    let history: AskAIHistoryStore
     let conversation = AskAIConversation()
     /// Voice mode shares this store and hears about its preference changes.
     let talk: TalkAIController
@@ -53,6 +54,9 @@ final class AskAIController {
         }
     }
     var selectedSuggestion = 0
+    var showsHistory = false
+    var historyQuery = ""
+    private(set) var currentSessionID: UUID?
     private(set) var attachments: [AskAIImage] = []
     private(set) var notice: Notice?
     private(set) var hotKeyError: String?
@@ -85,13 +89,17 @@ final class AskAIController {
     @ObservationIgnored private var loadingAttachments = 0
     @ObservationIgnored private var submitAfterAttachments = false
     @ObservationIgnored private var isCapturingScreenshot = false
+    @ObservationIgnored private var currentSessionCreatedAt: Date?
+    @ObservationIgnored private var currentSessionTitle: String?
     private var suggestionsDismissed = false
 
-    init(store: AskAIStore = AskAIStore()) {
+    init(store: AskAIStore = AskAIStore(), history: AskAIHistoryStore = AskAIHistoryStore()) {
         self.store = store
+        self.history = history
         talk = TalkAIController(store: store)
         talk.willOpen = { [weak self] in self?.panel?.hide(animated: true) }
         talk.openText = { [weak self] in self?.showPanel(animated: true) }
+        conversation.onTurnFinished = { [weak self] in self?.saveCurrentConversation() }
     }
 
     func start(services: AppServices, openSettings: @escaping () -> Void) {
@@ -114,6 +122,7 @@ final class AskAIController {
     }
 
     func shutdown() {
+        saveCurrentConversation()
         talk.shutdown()
         store.flush()
         hotKey.invalidate()
@@ -171,7 +180,9 @@ final class AskAIController {
         let lastUse = max(conversation.lastActivity, lastClosedAt)
         if !conversation.isStreaming,
            Date().timeIntervalSince(lastUse) > store.prefs.newConversationAfter {
+            saveCurrentConversation()
             resetConversation()
+            showsHistory = false
         }
         notice = nil
         // The panel never activates oMLX, so the user's app is still in front.
@@ -191,6 +202,7 @@ final class AskAIController {
     /// Called by the panel controller on every hide, whatever the cause.
     func panelDidHide() {
         guard !isCapturingScreenshot else { return }
+        showsHistory = false
         lastClosedAt = Date()
     }
 
@@ -282,6 +294,99 @@ final class AskAIController {
         conversation.reset()
         sessionModel = nil
         sessionAllowThinking = nil
+        currentSessionID = nil
+        currentSessionCreatedAt = nil
+        currentSessionTitle = nil
+    }
+
+    // MARK: - History
+
+    var filteredHistory: [AskAIHistorySummary] {
+        let query = historyQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return history.summaries }
+        return history.summaries.filter {
+            $0.title.localizedCaseInsensitiveContains(query)
+                || $0.snippet.localizedCaseInsensitiveContains(query)
+                || $0.model.localizedCaseInsensitiveContains(query)
+                || ($0.command?.localizedCaseInsensitiveContains(query) == true)
+        }
+    }
+
+    func toggleHistory() {
+        showsHistory.toggle()
+        if !showsHistory {
+            inputFocus.focus()
+        }
+    }
+
+    func saveCurrentConversation() {
+        guard !conversation.turns.isEmpty, let profile = conversation.profile else { return }
+        let id = currentSessionID ?? UUID()
+        let createdAt = currentSessionCreatedAt ?? Date()
+        currentSessionID = id
+        currentSessionCreatedAt = createdAt
+        history.save(
+            id: id,
+            createdAt: createdAt,
+            title: currentSessionTitle,
+            model: profile.model,
+            command: conversation.command,
+            allowThinking: profile.allowThinking,
+            systemPrompt: profile.systemPrompt,
+            turns: conversation.turns
+        )
+    }
+
+    func openHistorySession(_ id: UUID) async {
+        guard !conversation.isStreaming else { return }
+        saveCurrentConversation()
+        guard let loaded = await history.loadSession(id: id) else { return }
+        let session = loaded.session
+        let basePreset = session.command.flatMap { cmd in
+            store.prefs.presets.first { $0.command == cmd }
+        }
+        let profile = AskAIProfile(
+            model: session.model,
+            systemPrompt: session.systemPrompt,
+            allowThinking: session.allowThinking,
+            autoCopy: basePreset?.autoCopy ?? store.prefs.defaultAutoCopy,
+            tools: basePreset?.tools ?? store.prefs.defaultTools
+        )
+        let turns = session.turns.map { saved in
+            AskAIConversation.Turn(
+                id: saved.id,
+                question: saved.question,
+                images: loaded.imagesByTurn[saved.id] ?? [],
+                answer: saved.answer,
+                reasoning: saved.reasoning,
+                error: saved.error,
+                isStreaming: false,
+                wasStopped: saved.wasStopped,
+                replyStart: saved.replyStart,
+                usage: saved.usage
+            )
+        }
+        conversation.restore(profile: profile, command: session.command, turns: turns)
+        sessionModel = session.model
+        sessionAllowThinking = session.allowThinking
+        currentSessionID = session.id
+        currentSessionCreatedAt = session.createdAt
+        currentSessionTitle = session.title
+        showsHistory = false
+        notice = nil
+        inputFocus.focus()
+    }
+
+    func deleteHistorySession(_ id: UUID) {
+        history.delete(id: id)
+        if currentSessionID == id {
+            resetConversation()
+        }
+    }
+
+    func clearHistory() {
+        history.clearAll()
+        resetConversation()
     }
 
     func handle(_ command: AskAIInputCommand) {
@@ -289,10 +394,13 @@ final class AskAIController {
         case .submit: submit()
         case .stop: conversation.stop()
         case .newConversation:
+            saveCurrentConversation()
             resetConversation()
+            showsHistory = false
             notice = nil
         case .copyLastAnswer: copyLastAnswer()
         case .captureScreenshot: captureScreenshot()
+        case .toggleHistory: toggleHistory()
         case .escape: escape()
         case .suggestionUp: moveSuggestion(by: -1)
         case .suggestionDown: moveSuggestion(by: 1)
@@ -446,7 +554,12 @@ final class AskAIController {
             if store.prefs.serverMode == .remote { notice = Self.noServerAddressNotice }
             return
         }
+        showsHistory = false
         if pending.startsConversation {
+            saveCurrentConversation()
+            currentSessionID = nil
+            currentSessionCreatedAt = nil
+            currentSessionTitle = nil
             if pending.command != nil {
                 sessionModel = nil
                 sessionAllowThinking = nil
@@ -710,6 +823,9 @@ final class AskAIController {
     private func escape() {
         if !visibleSuggestions.isEmpty {
             suggestionsDismissed = true
+        } else if showsHistory {
+            showsHistory = false
+            inputFocus.focus()
         } else if conversation.isStreaming {
             conversation.stop()
         } else {

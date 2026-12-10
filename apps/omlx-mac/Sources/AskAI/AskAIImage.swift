@@ -14,7 +14,7 @@ final class AskAIImage: Identifiable, Equatable, @unchecked Sendable {
         case data(Data)
     }
 
-    let id = UUID()
+    let id: UUID
     let jpegData: Data
     let thumbnail: CGImage
 
@@ -62,6 +62,22 @@ final class AskAIImage: Identifiable, Equatable, @unchecked Sendable {
         }.value
     }
 
+    /// Reloads a previously encoded JPEG from disk without re-encoding it.
+    static func load(jpegData: Data, id: UUID = UUID()) async -> AskAIImage? {
+        await Task.detached(priority: .userInitiated) {
+            AskAIImage(storedJPEGData: jpegData, id: id)
+        }.value
+    }
+
+    private init?(storedJPEGData: Data, id: UUID) {
+        guard let imageSource = CGImageSourceCreateWithData(storedJPEGData as CFData, nil),
+              let small = Self.decode(imageSource, maxPixelSize: Self.thumbnailPixelSize)
+        else { return nil }
+        self.id = id
+        self.jpegData = storedJPEGData
+        self.thumbnail = small
+    }
+
     private init?(source: Source, maxPixelSize: Int) {
         let imageSource: CGImageSource? = switch source {
         case .file(let url): CGImageSourceCreateWithURL(url as CFURL, nil)
@@ -72,6 +88,7 @@ final class AskAIImage: Identifiable, Equatable, @unchecked Sendable {
               let small = Self.decode(imageSource, maxPixelSize: Self.thumbnailPixelSize),
               let jpeg = Self.jpeg(full)
         else { return nil }
+        self.id = UUID()
         self.jpegData = jpeg
         self.thumbnail = small
     }

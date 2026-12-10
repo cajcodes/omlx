@@ -10,7 +10,7 @@ import Observation
 @Observable
 final class AskAIConversation {
     struct Turn: Identifiable, Equatable {
-        let id = UUID()
+        let id: UUID
         let question: String
         var images: [AskAIImage] = []
         /// Everything the model wrote, across tool rounds.
@@ -28,6 +28,34 @@ final class AskAIConversation {
         var replyStart = 0
         var usage: ChatStreamUsage?
 
+        init(
+            id: UUID = UUID(),
+            question: String,
+            images: [AskAIImage] = [],
+            answer: String = "",
+            reasoning: String = "",
+            error: String? = nil,
+            isStreaming: Bool = true,
+            wasStopped: Bool = false,
+            activities: [AskAIToolActivity] = [],
+            exchanges: [ChatMessage] = [],
+            replyStart: Int = 0,
+            usage: ChatStreamUsage? = nil
+        ) {
+            self.id = id
+            self.question = question
+            self.images = images
+            self.answer = answer
+            self.reasoning = reasoning
+            self.error = error
+            self.isStreaming = isStreaming
+            self.wasStopped = wasStopped
+            self.activities = activities
+            self.exchanges = exchanges
+            self.replyStart = replyStart
+            self.usage = usage
+        }
+
         /// The final answer, without text written before tool calls.
         var reply: String { String(answer.dropFirst(replyStart)) }
     }
@@ -44,6 +72,7 @@ final class AskAIConversation {
     /// Set when an automatic copy lands; the panel shows a short notice.
     private(set) var autoCopiedTurnID: UUID?
 
+    @ObservationIgnored var onTurnFinished: (() -> Void)?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
     /// The profile's prompt before its placeholders were filled, to tell an
@@ -92,6 +121,18 @@ final class AskAIConversation {
         profile = nil
         command = nil
         autoCopiedTurnID = nil
+    }
+
+    /// Restores a previously saved conversation so the user can review it or
+    /// ask follow-up questions.
+    func restore(profile: AskAIProfile, command: String?, turns: [Turn]) {
+        cancelStream()
+        self.promptTemplate = profile.systemPrompt
+        self.profile = profile
+        self.command = command
+        self.turns = turns
+        self.lastActivity = Date()
+        self.autoCopiedTurnID = nil
     }
 
     /// Prior answered turns plus the new question, after the system prompt.
@@ -255,6 +296,7 @@ final class AskAIConversation {
         turns[index].wasStopped = true
         Self.endActivities(&turns[index])
         lastActivity = Date()
+        onTurnFinished?()
     }
 
     private func cancelStream() {
@@ -283,6 +325,7 @@ final class AskAIConversation {
         lastActivity = Date()
         if let error {
             turns[index].error = Self.describe(error)
+            onTurnFinished?()
             return
         }
         if profile?.autoCopy == true {
@@ -292,6 +335,7 @@ final class AskAIConversation {
                 autoCopiedTurnID = id
             }
         }
+        onTurnFinished?()
     }
 
     private static func endActivities(_ turn: inout Turn) {

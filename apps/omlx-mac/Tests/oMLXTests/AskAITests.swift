@@ -784,6 +784,154 @@ final class AskAITests: XCTestCase {
         XCTAssertNil(controller.notice)
     }
 
+    @MainActor
+    func testHistoryStoreRoundTripRenameDeleteAndCorruptRecovery() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AskAIHistoryTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let imageRaw = await Self.makeTestImage()
+        let image = try XCTUnwrap(imageRaw)
+        let usage = ChatStreamUsage(promptTokens: 12, completionTokens: 34, generationTokensPerSecond: 55.5)
+        let turnID = UUID()
+        let sessionID = UUID()
+        let created = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let turn = AskAIConversation.Turn(
+            id: turnID,
+            question: "What is in this screenshot?",
+            images: [image],
+            answer: "Checking...\n\nA small square.",
+            reasoning: "Looking closely.",
+            isStreaming: false,
+            wasStopped: false,
+            replyStart: 13,
+            usage: usage
+        )
+
+        let history = AskAIHistoryStore(directory: dir)
+        history.save(
+            id: sessionID,
+            createdAt: created,
+            title: nil,
+            model: "qwen-vlm",
+            command: nil,
+            allowThinking: true,
+            systemPrompt: "Be brief.",
+            turns: [turn],
+            now: created.addingTimeInterval(10)
+        )
+
+        XCTAssertEqual(history.summaries.count, 1)
+        XCTAssertEqual(history.summaries[0].title, "What is in this screenshot?")
+        XCTAssertEqual(history.summaries[0].snippet, "A small square.")
+
+        // Rename persists across reloads.
+        history.rename(id: sessionID, title: "Square check")
+        let reloadedStore = AskAIHistoryStore(directory: dir)
+        XCTAssertEqual(reloadedStore.summaries.first?.title, "Square check")
+
+        let loaded = await reloadedStore.loadSession(id: sessionID)
+        let (session, imagesByTurn) = try XCTUnwrap(loaded)
+        XCTAssertEqual(session.model, "qwen-vlm")
+        XCTAssertTrue(session.allowThinking)
+        XCTAssertEqual(session.turns.first?.usage, usage)
+        XCTAssertEqual(imagesByTurn[turnID]?.first?.id, image.id)
+        XCTAssertEqual(imagesByTurn[turnID]?.first?.jpegData, image.jpegData)
+
+        // Corrupt index + stray broken JSON still recover valid sessions.
+        try Data("{not-json".utf8).write(to: dir.appendingPathComponent("index.json"))
+        try Data("{broken".utf8).write(to: dir.appendingPathComponent("corrupt.json"))
+        let recovered = AskAIHistoryStore(directory: dir)
+        XCTAssertEqual(recovered.summaries.map(\.id), [sessionID])
+
+        // Delete removes both session JSON and its image directory.
+        recovered.delete(id: sessionID)
+        XCTAssertTrue(recovered.summaries.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(sessionID.uuidString).json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(sessionID.uuidString)-images").path))
+    }
+
+    @MainActor
+    func testOpenHistorySessionRestoresConversationForFollowUp() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AskAIHistoryResume-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = AskAIStore(url: dir.appendingPathComponent("ask-ai.json"))
+        store.prefs.defaultModel = "default-llm"
+        let history = AskAIHistoryStore(directory: dir.appendingPathComponent("history", isDirectory: true))
+        let controller = AskAIController(store: store, history: history)
+
+        let imageRaw = await Self.makeTestImage()
+        let image = try XCTUnwrap(imageRaw)
+        let profile = AskAIProfile(model: "vision-model", systemPrompt: "Be brief.", allowThinking: true, autoCopy: false)
+        let chat = ScriptedChat([[.content("It is a square.")]])
+
+        controller.conversation.begin(profile: profile, command: nil)
+        XCTAssertTrue(controller.conversation.send("Describe this", images: [image], using: chat))
+        try await waitUntilDone(controller.conversation)
+
+        let savedID = try XCTUnwrap(controller.currentSessionID)
+        XCTAssertEqual(history.summaries.count, 1)
+
+        // Reset, then reopen from history.
+        controller.handle(.newConversation)
+        XCTAssertTrue(controller.conversation.isEmpty)
+        XCTAssertNil(controller.sessionModel)
+
+        await controller.openHistorySession(savedID)
+        XCTAssertEqual(controller.currentSessionID, savedID)
+        XCTAssertEqual(controller.sessionModel, "vision-model")
+        XCTAssertEqual(controller.sessionAllowThinking, true)
+        XCTAssertEqual(controller.conversation.turns.count, 1)
+        XCTAssertEqual(controller.conversation.turns[0].images.first?.jpegData, image.jpegData)
+
+        let restoredProfile = try XCTUnwrap(controller.conversation.profile)
+        let messages = AskAIConversation.messages(
+            profile: restoredProfile,
+            history: controller.conversation.turns,
+            question: "What color?"
+        )
+        XCTAssertEqual(messages.map(\.role), [.system, .user, .assistant, .user])
+        XCTAssertEqual(messages[1].content, "Describe this")
+        XCTAssertEqual(messages[1].imageURLs, [image.dataURL])
+        XCTAssertEqual(messages[2].content, "It is a square.")
+        XCTAssertEqual(messages[3].content, "What color?")
+    }
+
+    @MainActor
+    func testDeletingActiveHistoryDoesNotSaveItAgain() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AskAIHistoryDelete-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = AskAIStore(url: dir.appendingPathComponent("ask-ai.json"))
+        let historyDir = dir.appendingPathComponent("history", isDirectory: true)
+        let history = AskAIHistoryStore(directory: historyDir)
+        let controller = AskAIController(store: store, history: history)
+        let profile = AskAIProfile(model: "m", systemPrompt: "", allowThinking: false, autoCopy: false)
+
+        controller.conversation.restore(profile: profile, command: nil, turns: [
+            .init(question: "Delete this chat", answer: "First answer", isStreaming: false),
+        ])
+        controller.saveCurrentConversation()
+        let deletedID = try XCTUnwrap(controller.currentSessionID)
+        controller.deleteHistorySession(deletedID)
+        controller.handle(.newConversation)
+        XCTAssertEqual(AskAIHistoryStore(directory: historyDir).summaries, [])
+
+        controller.conversation.restore(profile: profile, command: nil, turns: [
+            .init(question: "Clear this chat", answer: "Second answer", isStreaming: false),
+        ])
+        controller.saveCurrentConversation()
+        controller.clearHistory()
+        controller.shutdown()
+        XCTAssertEqual(AskAIHistoryStore(directory: historyDir).summaries, [])
+    }
+
     private static func makeTestImage() async -> AskAIImage? {
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,

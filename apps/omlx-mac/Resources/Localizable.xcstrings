@@ -55257,6 +55257,102 @@
         }
       }
     },
+    "askai.history.clear" : {
+      "comment" : "Button in Ask AI history to delete all saved conversations",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear"
+          }
+        }
+      }
+    },
+    "askai.history.delete" : {
+      "comment" : "Tooltip on the delete button of a saved Ask AI conversation",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete conversation"
+          }
+        }
+      }
+    },
+    "askai.history.empty" : {
+      "comment" : "Empty state in the Ask AI history list",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No saved conversations yet."
+          }
+        }
+      }
+    },
+    "askai.history.help" : {
+      "comment" : "Tooltip on the Ask AI footer button that toggles saved conversation history",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "History (⌘Y)"
+          }
+        }
+      }
+    },
+    "askai.history.new" : {
+      "comment" : "Button in Ask AI history to start a new conversation",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New"
+          }
+        }
+      }
+    },
+    "askai.history.no_matches" : {
+      "comment" : "Empty state when the Ask AI history search matches nothing",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No matching conversations."
+          }
+        }
+      }
+    },
+    "askai.history.search" : {
+      "comment" : "Placeholder in the Ask AI history search field",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search history…"
+          }
+        }
+      }
+    },
+    "askai.history.untitled" : {
+      "comment" : "Fallback title for a saved Ask AI conversation with no text question",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image question"
+          }
+        }
+      }
+    },
     "askai.hotkey.recording" : {
       "comment" : "Hotkey recorder label while waiting for a key press",
       "extractionState" : "manual",
