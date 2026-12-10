@@ -112,13 +112,9 @@ extension ModelDTO {
 
     /// Chat-capable models only; embedding, audio, and virtual entries
     /// cannot answer a chat request.
-    static func isChatModel(type: String?, virtual: Bool?) -> Bool {
-        let type = type ?? ""
-        return (type.isEmpty || type == "llm" || type == "vlm") && virtual != true
-    }
-
     var isChatModel: Bool {
-        Self.isChatModel(type: modelType, virtual: virtual)
+        let type = modelType ?? ""
+        return (type.isEmpty || type == "llm" || type == "vlm") && virtual != true
     }
 }
 

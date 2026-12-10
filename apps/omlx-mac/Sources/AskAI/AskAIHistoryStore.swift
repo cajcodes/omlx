@@ -26,6 +26,8 @@ struct AskAIHistoryTurn: Codable, Equatable, Sendable {
     var usage: ChatStreamUsage?
     var imageFiles: [String]
     var files: [AskAIHistoryFile]?
+    var activities: [AskAIToolActivity]?
+    var exchanges: [ChatMessage]?
 }
 
 struct AskAIHistorySession: Codable, Equatable, Identifiable, Sendable {
@@ -54,6 +56,12 @@ struct AskAIHistorySummary: Codable, Equatable, Identifiable, Sendable {
 @MainActor
 @Observable
 final class AskAIHistoryStore {
+    typealias LoadedSession = (
+        session: AskAIHistorySession,
+        imagesByTurn: [UUID: [AskAIImage]],
+        filesByTurn: [UUID: [AskAIFile]]
+    )
+
     static let maxSessions = 100
 
     private(set) var summaries: [AskAIHistorySummary] = []
@@ -68,46 +76,42 @@ final class AskAIHistoryStore {
     func save(
         id: UUID,
         createdAt: Date,
-        title: String?,
         model: String,
         command: String?,
         allowThinking: Bool,
         systemPrompt: String,
         turns: [AskAIConversation.Turn],
         now: Date = Date()
-    ) {
+    ) throws {
         guard !turns.isEmpty else { return }
         let fm = FileManager.default
-        try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
 
         var historyTurns: [AskAIHistoryTurn] = []
-        var keptImageFiles: Set<String> = []
-        var keptAttachmentFiles: Set<String> = []
         let imagesDir = imagesDirectory(for: id)
         let filesDir = filesDirectory(for: id)
 
         for turn in turns {
             var filenames: [String] = []
             if !turn.images.isEmpty {
-                try? fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+                try fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
                 for image in turn.images {
                     let name = "\(image.id.uuidString).jpg"
                     let fileURL = imagesDir.appendingPathComponent(name)
                     if !fm.fileExists(atPath: fileURL.path) {
-                        try? image.jpegData.write(to: fileURL, options: [.atomic])
+                        try image.jpegData.write(to: fileURL, options: [.atomic])
                     }
                     filenames.append(name)
-                    keptImageFiles.insert(name)
                 }
             }
             var savedFiles: [AskAIHistoryFile] = []
             if !turn.files.isEmpty {
-                try? fm.createDirectory(at: filesDir, withIntermediateDirectories: true)
+                try fm.createDirectory(at: filesDir, withIntermediateDirectories: true)
                 for file in turn.files {
                     let storageName = "\(file.id.uuidString).dat"
                     let fileURL = filesDir.appendingPathComponent(storageName)
                     if !fm.fileExists(atPath: fileURL.path) {
-                        try? file.rawStorageData.write(to: fileURL, options: [.atomic])
+                        try file.rawStorageData.write(to: fileURL, options: [.atomic])
                     }
                     savedFiles.append(AskAIHistoryFile(
                         id: file.id,
@@ -117,7 +121,6 @@ final class AskAIHistoryStore {
                         byteCount: file.byteCount,
                         storageFile: storageName
                     ))
-                    keptAttachmentFiles.insert(storageName)
                 }
             }
             historyTurns.append(AskAIHistoryTurn(
@@ -130,21 +133,15 @@ final class AskAIHistoryStore {
                 error: turn.error,
                 usage: turn.usage,
                 imageFiles: filenames,
-                files: savedFiles.isEmpty ? nil : savedFiles
+                files: savedFiles,
+                activities: turn.activities,
+                exchanges: turn.exchanges
             ))
         }
 
-        if keptImageFiles.isEmpty {
-            try? fm.removeItem(at: imagesDir)
-        }
-        if keptAttachmentFiles.isEmpty {
-            try? fm.removeItem(at: filesDir)
-        }
-
-        let resolvedTitle = Self.resolvedTitle(explicit: title, turns: turns)
         let session = AskAIHistorySession(
             id: id,
-            title: resolvedTitle,
+            title: Self.title(for: turns),
             createdAt: createdAt,
             updatedAt: now,
             model: model,
@@ -154,25 +151,19 @@ final class AskAIHistoryStore {
             turns: historyTurns
         )
 
-        guard writeSession(session) else { return }
+        try Self.makeEncoder().encode(session).write(to: sessionURL(for: id), options: [.atomic])
 
         let summary = Self.makeSummary(from: session)
         summaries.removeAll { $0.id == id }
         summaries.append(summary)
         summaries.sort { $0.updatedAt > $1.updatedAt }
-        pruneOverflow()
-        writeIndex()
+        try pruneOverflow()
+        try writeIndex()
     }
 
-    func loadSession(id: UUID) async -> (
-        session: AskAIHistorySession,
-        imagesByTurn: [UUID: [AskAIImage]],
-        filesByTurn: [UUID: [AskAIFile]]
-    )? {
-        let url = sessionURL(for: id)
-        guard let data = try? Data(contentsOf: url),
-              let session = try? Self.makeDecoder().decode(AskAIHistorySession.self, from: data)
-        else { return nil }
+    func loadSession(id: UUID) async throws -> LoadedSession {
+        let data = try Data(contentsOf: sessionURL(for: id))
+        let session = try Self.makeDecoder().decode(AskAIHistorySession.self, from: data)
 
         let imagesDir = imagesDirectory(for: id)
         let filesDir = filesDirectory(for: id)
@@ -217,38 +208,18 @@ final class AskAIHistoryStore {
         return (session, imagesByTurn, filesByTurn)
     }
 
-    func rename(id: UUID, title: String) {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let data = try? Data(contentsOf: sessionURL(for: id)),
-              var session = try? Self.makeDecoder().decode(AskAIHistorySession.self, from: data)
-        else { return }
-        session.title = trimmed
-        guard writeSession(session) else { return }
-        if let index = summaries.firstIndex(where: { $0.id == id }) {
-            summaries[index].title = trimmed
-            writeIndex()
-        }
-    }
-
-    func delete(id: UUID) {
-        let fm = FileManager.default
-        try? fm.removeItem(at: sessionURL(for: id))
-        try? fm.removeItem(at: imagesDirectory(for: id))
-        try? fm.removeItem(at: filesDirectory(for: id))
+    func delete(id: UUID) throws {
+        try removeFiles(of: id)
         summaries.removeAll { $0.id == id }
-        writeIndex()
+        try writeIndex()
     }
 
-    func clearAll() {
-        let fm = FileManager.default
-        for summary in summaries {
-            try? fm.removeItem(at: sessionURL(for: summary.id))
-            try? fm.removeItem(at: imagesDirectory(for: summary.id))
-            try? fm.removeItem(at: filesDirectory(for: summary.id))
+    func clearAll() throws {
+        while let last = summaries.last {
+            try removeFiles(of: last.id)
+            summaries.removeLast()
         }
-        summaries = []
-        try? fm.removeItem(at: indexURL)
+        try writeIndex()
     }
 
     // MARK: - Helpers
@@ -269,34 +240,23 @@ final class AskAIHistoryStore {
         directory.appendingPathComponent("\(id.uuidString)-files", isDirectory: true)
     }
 
-    @discardableResult
-    private func writeSession(_ session: AskAIHistorySession) -> Bool {
-        guard let data = try? Self.makeEncoder().encode(session) else { return false }
-        do {
-            try data.write(to: sessionURL(for: session.id), options: [.atomic])
-            return true
-        } catch {
-            return false
+    private func writeIndex() throws {
+        try Self.makeEncoder().encode(summaries).write(to: indexURL, options: [.atomic])
+    }
+
+    private func removeFiles(of id: UUID) throws {
+        let fm = FileManager.default
+        for url in [sessionURL(for: id), imagesDirectory(for: id), filesDirectory(for: id)]
+        where fm.fileExists(atPath: url.path) {
+            try fm.removeItem(at: url)
         }
     }
 
-    private func writeIndex() {
-        let fm = FileManager.default
-        try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        guard let data = try? Self.makeEncoder().encode(summaries) else { return }
-        try? data.write(to: indexURL, options: [.atomic])
-    }
-
-    private func pruneOverflow() {
-        guard summaries.count > Self.maxSessions else { return }
-        let fm = FileManager.default
-        let dropped = summaries.dropFirst(Self.maxSessions)
-        for summary in dropped {
-            try? fm.removeItem(at: sessionURL(for: summary.id))
-            try? fm.removeItem(at: imagesDirectory(for: summary.id))
-            try? fm.removeItem(at: filesDirectory(for: summary.id))
+    private func pruneOverflow() throws {
+        while summaries.count > Self.maxSessions, let oldest = summaries.last {
+            try removeFiles(of: oldest.id)
+            summaries.removeLast()
         }
-        summaries = Array(summaries.prefix(Self.maxSessions))
     }
 
     private static func loadIndex(in directory: URL) -> [AskAIHistorySummary] {
@@ -320,11 +280,7 @@ final class AskAIHistoryStore {
         return rebuilt.sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    private static func resolvedTitle(explicit: String?, turns: [AskAIConversation.Turn]) -> String {
-        if let explicit {
-            let trimmed = explicit.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
+    private static func title(for turns: [AskAIConversation.Turn]) -> String {
         for turn in turns {
             let candidate = compactLine(turn.question, limit: 80)
             if !candidate.isEmpty { return candidate }

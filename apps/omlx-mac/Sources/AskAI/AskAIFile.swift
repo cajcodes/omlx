@@ -99,29 +99,25 @@ struct AskAIFile: Identifiable, Equatable, Sendable {
         "rtf", "rtfd", "plist", "xls", "xlsx", "doc", "ppt",
     ]
 
-    /// Content types offered by the Ask AI file picker (images + supported documents/text/code).
+    private static let textContentTypes: [UTType] = [
+        .plainText, .sourceCode, .json, .commaSeparatedText, .yaml, .xml,
+    ]
+
+    /// Content types offered by the file picker. Extensions are listed too,
+    /// because macOS knows many of them as no text type or as another format.
     static var openPanelContentTypes: [UTType] {
-        var types: [UTType] = [
-            .image, .pdf, .plainText, .sourceCode, .json,
-            .commaSeparatedText, .tabSeparatedText, .yaml, .xml, .html, .log,
-        ]
-        for ext in ["docx", "pptx", "md", "toml", "jsonl", "sql", "ini", "conf", "diff", "patch"] {
-            if let type = UTType(filenameExtension: ext), !types.contains(type) {
-                types.append(type)
-            }
-        }
-        return types
+        let extensions = textExtensions.union(codeExtensions).union(documentMimeTypes.keys)
+        return [.image] + textContentTypes + extensions.compactMap { UTType(filenameExtension: $0) }
     }
 
+    /// SVG counts as text: ImageIO cannot decode it.
     static func isImageURL(_ url: URL) -> Bool {
         guard url.isFileURL,
               let values = try? url.resourceValues(forKeys: [.contentTypeKey, .isDirectoryKey]),
               values.isDirectory != true
         else { return false }
-        if let type = values.contentType {
-            return type.conforms(to: .image)
-        }
-        return UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true
+        guard let type = values.contentType ?? UTType(filenameExtension: url.pathExtension) else { return false }
+        return type.conforms(to: .image) && !type.conforms(to: .svg)
     }
 
     static func isSupportedFileURL(_ url: URL) -> Bool {
@@ -134,9 +130,7 @@ struct AskAIFile: Identifiable, Equatable, Sendable {
         if excludedTextExtensions.contains(ext) { return false }
         if textExtensions.contains(ext) || codeExtensions.contains(ext) { return true }
         if let type = UTType(filenameExtension: ext) {
-            return type.conforms(to: .plainText) || type.conforms(to: .sourceCode)
-                || type.conforms(to: .json) || type.conforms(to: .commaSeparatedText)
-                || type.conforms(to: .yaml) || type.conforms(to: .xml)
+            return textContentTypes.contains(where: type.conforms(to:))
         }
         return false
     }

@@ -4,6 +4,7 @@
 
 @preconcurrency import AVFoundation
 import Carbon.HIToolbox
+import UniformTypeIdentifiers
 import XCTest
 @testable import oMLX
 
@@ -741,25 +742,28 @@ final class AskAITests: XCTestCase {
 
         // Cancelled interactive selection attaches nothing and clears the notice.
         controller.selectSessionModel("vision-model")
-        await controller.runScreenshotCapture(selectionCapture: { nil })
+        await controller.runScreenshotCapture(selectionCapture: { nil }, screenAccessGranted: { true })
         XCTAssertTrue(controller.attachments.isEmpty)
         XCTAssertNil(controller.notice)
 
-        // Full-screen mode checks Screen Recording access before capturing.
-        store.prefs.screenshotMode = .fullScreen
-        await controller.runScreenshotCapture(
-            fullScreenCapture: { sample },
-            screenAccessGranted: { false }
-        )
-        XCTAssertTrue(controller.attachments.isEmpty)
-        XCTAssertEqual(controller.notice?.offersScreenCaptureSettings, true)
+        // Both modes check Screen Recording access before capturing.
+        for mode in AskAIScreenshotMode.allCases {
+            store.prefs.screenshotMode = mode
+            await controller.runScreenshotCapture(
+                selectionCapture: { sample },
+                fullScreenCapture: { sample },
+                screenAccessGranted: { false }
+            )
+            XCTAssertTrue(controller.attachments.isEmpty)
+            XCTAssertEqual(controller.notice?.offersScreenCaptureSettings, true)
+        }
 
         // Attaching up to maxCount succeeds; the next attempt is refused before capturing.
         store.prefs.screenshotMode = .selection
         for _ in 0..<AskAIImage.maxCount {
             let created = await Self.makeTestImage()
             let img = try XCTUnwrap(created)
-            await controller.runScreenshotCapture(selectionCapture: { img })
+            await controller.runScreenshotCapture(selectionCapture: { img }, screenAccessGranted: { true })
         }
         XCTAssertEqual(controller.attachments.count, AskAIImage.maxCount)
         XCTAssertNil(controller.notice)
@@ -857,7 +861,7 @@ final class AskAITests: XCTestCase {
     }
 
     @MainActor
-    func testHistoryStoreRoundTripRenameDeleteAndCorruptRecovery() async throws {
+    func testHistoryStoreRoundTripDeleteAndCorruptRecovery() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("AskAIHistoryTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -883,10 +887,9 @@ final class AskAITests: XCTestCase {
         )
 
         let history = AskAIHistoryStore(directory: dir)
-        history.save(
+        try history.save(
             id: sessionID,
             createdAt: created,
-            title: nil,
             model: "qwen-vlm",
             command: nil,
             allowThinking: true,
@@ -899,13 +902,10 @@ final class AskAITests: XCTestCase {
         XCTAssertEqual(history.summaries[0].title, "What is in this screenshot?")
         XCTAssertEqual(history.summaries[0].snippet, "A small square.")
 
-        // Rename persists across reloads.
-        history.rename(id: sessionID, title: "Square check")
         let reloadedStore = AskAIHistoryStore(directory: dir)
-        XCTAssertEqual(reloadedStore.summaries.first?.title, "Square check")
+        XCTAssertEqual(reloadedStore.summaries.first?.title, "What is in this screenshot?")
 
-        let loaded = await reloadedStore.loadSession(id: sessionID)
-        let (session, imagesByTurn, _) = try XCTUnwrap(loaded)
+        let (session, imagesByTurn, _) = try await reloadedStore.loadSession(id: sessionID)
         XCTAssertEqual(session.model, "qwen-vlm")
         XCTAssertTrue(session.allowThinking)
         XCTAssertEqual(session.turns.first?.usage, usage)
@@ -919,7 +919,7 @@ final class AskAITests: XCTestCase {
         XCTAssertEqual(recovered.summaries.map(\.id), [sessionID])
 
         // Delete removes both session JSON and its image directory.
-        recovered.delete(id: sessionID)
+        try recovered.delete(id: sessionID)
         XCTAssertTrue(recovered.summaries.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(sessionID.uuidString).json").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(sessionID.uuidString)-images").path))
@@ -1002,6 +1002,172 @@ final class AskAITests: XCTestCase {
         controller.clearHistory()
         controller.shutdown()
         XCTAssertEqual(AskAIHistoryStore(directory: historyDir).summaries, [])
+    }
+
+    @MainActor
+    private func makeHistoryController() throws -> (dir: URL, controller: AskAIController) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AskAIHistory-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: dir) }
+        let store = AskAIStore(url: dir.appendingPathComponent("ask-ai.json"))
+        store.prefs.defaultModel = "m"
+        let history = AskAIHistoryStore(directory: dir.appendingPathComponent("history", isDirectory: true))
+        return (dir, AskAIController(store: store, history: history))
+    }
+
+    private static let plainProfile = AskAIProfile(model: "m", systemPrompt: "", allowThinking: false, autoCopy: false)
+
+    @MainActor
+    private func saveSession(_ question: String, images: [AskAIImage] = [], at date: Date,
+                             in history: AskAIHistoryStore) throws -> UUID {
+        let id = UUID()
+        try history.save(id: id, createdAt: date, model: "m", command: nil, allowThinking: false, systemPrompt: "",
+                         turns: [.init(question: question, images: images, answer: "a", isStreaming: false)], now: date)
+        return id
+    }
+
+    @MainActor
+    func testReadingSavedConversationKeepsHistoryOrder() async throws {
+        let (_, controller) = try makeHistoryController()
+        let old = try saveSession("old", at: Date(timeIntervalSince1970: 1_000), in: controller.history)
+        _ = try saveSession("new", at: Date(timeIntervalSince1970: 2_000), in: controller.history)
+
+        await controller.openHistorySession(old)
+        XCTAssertEqual(controller.conversation.turns.map(\.question), ["old"])
+        controller.handle(.newConversation)
+
+        XCTAssertEqual(controller.history.summaries.map(\.title), ["new", "old"])
+        XCTAssertEqual(controller.history.summaries.last?.updatedAt, Date(timeIntervalSince1970: 1_000))
+    }
+
+    @MainActor
+    func testNewConversationWhileStreamingSavesAnswerAsStopped() async throws {
+        let (_, controller) = try makeHistoryController()
+        controller.conversation.begin(profile: Self.plainProfile, command: nil)
+        controller.conversation.send("q", using: ScriptedChat([[.content("a")]]))
+        controller.handle(.newConversation)
+
+        let id = try XCTUnwrap(controller.history.summaries.first?.id)
+        let loaded = try await controller.history.loadSession(id: id)
+        XCTAssertEqual(loaded.session.turns.map(\.wasStopped), [true])
+    }
+
+    @MainActor
+    func testReopenedConversationKeepsToolResults() async throws {
+        let (_, controller) = try makeHistoryController()
+        let chat = ScriptedChat([
+            [.toolCall(ChatToolCallDelta(index: 0, id: "c1", name: "web_search", arguments: #"{"query":"mlx"}"#))],
+            [.content("Done.")],
+        ])
+        controller.conversation.begin(profile: Self.plainProfile, command: nil)
+        controller.conversation.send("q", tools: [AskAITool.webSearch], using: chat, runner: StubToolRunner())
+        try await waitUntilDone(controller.conversation)
+        let original = controller.conversation.turns
+        XCTAssertEqual(original[0].exchanges.map(\.role), [.assistant, .tool])
+
+        let id = try XCTUnwrap(controller.currentSessionID)
+        controller.handle(.newConversation)
+        await controller.openHistorySession(id)
+        XCTAssertEqual(controller.conversation.turns, original)
+    }
+
+    @MainActor
+    func testNewConversationCancelsHistoryLoad() async throws {
+        let (_, controller) = try makeHistoryController()
+        let made = await Self.makeTestImage()
+        let image = try XCTUnwrap(made)
+        let id = try saveSession("saved", images: [image], at: Date(), in: controller.history)
+
+        let load = Task { await controller.openHistorySession(id) }
+        await Task.yield()
+        controller.handle(.newConversation)
+        await load.value
+        XCTAssertTrue(controller.conversation.isEmpty)
+        XCTAssertNil(controller.currentSessionID)
+    }
+
+    @MainActor
+    func testHistoryWriteFailureShowsNotice() async throws {
+        let (dir, controller) = try makeHistoryController()
+        try Data().write(to: dir.appendingPathComponent("history"))
+        controller.conversation.begin(profile: Self.plainProfile, command: nil)
+        controller.conversation.send("q", using: ScriptedChat([[.content("a")]]))
+        try await waitUntilDone(controller.conversation)
+        XCTAssertNotNil(controller.notice)
+        XCTAssertEqual(controller.history.summaries, [])
+    }
+
+    @MainActor
+    func testDocumentLimitCountsEarlierTurns() async throws {
+        let (dir, controller) = try makeHistoryController()
+        func documents(_ count: Int) -> [AskAIFile] {
+            (0..<count).map {
+                AskAIFile(filename: "\($0).pdf", byteCount: 1,
+                          payload: .document(mimeType: "application/pdf", data: Data([1])))
+            }
+        }
+        controller.conversation.restore(profile: Self.plainProfile, command: nil, turns: [
+            .init(question: "q", files: documents(AskAIFile.maxCount), answer: "a", isStreaming: false),
+            .init(question: "failed", files: documents(1), error: "boom", isStreaming: false),
+        ])
+        XCTAssertEqual(controller.conversation.resentDocumentCount, AskAIFile.maxCount)
+
+        let textURL = dir.appendingPathComponent("notes.txt")
+        try Data("notes".utf8).write(to: textURL)
+        await controller.attachURLs([textURL])
+        controller.draft = "and this?"
+        controller.submit()
+        XCTAssertNil(controller.notice)
+
+        let pdfURL = dir.appendingPathComponent("extra.pdf")
+        try Data("%PDF".utf8).write(to: pdfURL)
+        await controller.attachURLs([pdfURL])
+        controller.submit()
+        XCTAssertEqual(
+            controller.notice?.text,
+            "A conversation can hold up to 5 PDF, Word, or PowerPoint files. Press ⌘N to start a new one."
+        )
+        XCTAssertEqual(controller.draft, "and this?")
+
+        controller.handle(.newConversation)
+        controller.submit()
+        XCTAssertNil(controller.notice)
+    }
+
+    @MainActor
+    func testFailedAttachmentCancelsQueuedSend() async throws {
+        let (dir, controller) = try makeHistoryController()
+        let url = dir.appendingPathComponent("big.txt")
+        try Data(count: AskAIFile.maxTextBytes + 1).write(to: url)
+        let attach = Task { await controller.attachURLs([url]) }
+        await Task.yield()
+        controller.draft = "Summarize"
+        controller.submit()
+        await attach.value
+        XCTAssertEqual(controller.notice?.text, "big.txt exceeds the 2 MB limit.")
+    }
+
+    @MainActor
+    func testSVGAttachesAsTextAndBrokenImageShowsNotice() async throws {
+        let (dir, controller) = try makeHistoryController()
+        controller.setAvailableModels([.init(id: "m", modelType: "vlm")])
+        let svg = dir.appendingPathComponent("logo.svg")
+        try Data("<svg/>".utf8).write(to: svg)
+        await controller.attachURLs([svg])
+        XCTAssertEqual(controller.fileAttachments.map(\.payload), [.text("<svg/>")])
+
+        let png = dir.appendingPathComponent("broken.png")
+        try Data("not a png".utf8).write(to: png)
+        await controller.attachURLs([png])
+        XCTAssertEqual(controller.notice?.text, "Couldn't read broken.png.")
+    }
+
+    func testFilePickerOffersTypesMacOSDoesNotKnowAsText() throws {
+        for ext in ["ts", "rs", "go", "css", "docx"] {
+            let type = try XCTUnwrap(UTType(filenameExtension: ext))
+            XCTAssertTrue(AskAIFile.openPanelContentTypes.contains { type.conforms(to: $0) }, ext)
+        }
     }
 
     private static func makeTestImage() async -> AskAIImage? {

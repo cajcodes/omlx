@@ -18,14 +18,16 @@ final class AskAIController {
     struct ModelOption: Equatable, Identifiable, Sendable {
         let id: String
         let modelType: String?
+        let isChatModel: Bool
         let loaded: Bool
         let thinkingDefault: Bool?
         let thinkingForced: Bool?
 
-        init(id: String, modelType: String? = nil, loaded: Bool = false,
+        init(id: String, modelType: String? = nil, isChatModel: Bool = true, loaded: Bool = false,
              thinkingDefault: Bool? = nil, thinkingForced: Bool? = nil) {
             self.id = id
             self.modelType = modelType
+            self.isChatModel = isChatModel
             self.loaded = loaded
             self.thinkingDefault = thinkingDefault
             self.thinkingForced = thinkingForced
@@ -34,6 +36,7 @@ final class AskAIController {
         init(_ dto: ModelDTO) {
             self.id = dto.id
             self.modelType = dto.modelType
+            self.isChatModel = dto.isChatModel
             self.loaded = dto.loaded
             self.thinkingDefault = dto.thinkingDefault
             self.thinkingForced = dto.thinkingForced
@@ -78,10 +81,9 @@ final class AskAIController {
     @ObservationIgnored private var openSettingsAction: (() -> Void)?
     @ObservationIgnored private var hotKeySuspended = false
     @ObservationIgnored private var copiedToken = 0
-    /// Model id -> `model_type` from the server's model list, for the image check.
-    @ObservationIgnored private var modelTypes: [String: String] = [:]
+    /// Every model on the server by id, including those the picker leaves out.
     @ObservationIgnored private var modelInfo: [String: ModelOption] = [:]
-    @ObservationIgnored private var modelTypesSource: AskAIEndpoint?
+    @ObservationIgnored private var modelInfoSource: AskAIEndpoint?
     @ObservationIgnored private var isSubmitting = false
     @ObservationIgnored private var lastClosedAt = Date.distantPast
     /// The app in front when the panel opened, for the `{app}` placeholder.
@@ -91,7 +93,8 @@ final class AskAIController {
     @ObservationIgnored private var submitAfterAttachments = false
     @ObservationIgnored private var isPresentingExternalUI = false
     @ObservationIgnored private var currentSessionCreatedAt: Date?
-    @ObservationIgnored private var currentSessionTitle: String?
+    /// The saved session being read; cleared when the conversation changes first.
+    @ObservationIgnored private var loadingSessionID: UUID?
     private var suggestionsDismissed = false
 
     init(store: AskAIStore = AskAIStore(), history: AskAIHistoryStore = AskAIHistoryStore()) {
@@ -123,7 +126,7 @@ final class AskAIController {
     }
 
     func shutdown() {
-        saveCurrentConversation()
+        conversation.stop()
         talk.shutdown()
         store.flush()
         hotKey.invalidate()
@@ -181,7 +184,6 @@ final class AskAIController {
         let lastUse = max(conversation.lastActivity, lastClosedAt)
         if !conversation.isStreaming,
            Date().timeIntervalSince(lastUse) > store.prefs.newConversationAfter {
-            saveCurrentConversation()
             resetConversation()
             showsHistory = false
         }
@@ -273,8 +275,8 @@ final class AskAIController {
     func selectSessionModel(_ model: String) {
         guard !conversation.isStreaming, draftPreset == nil, !model.isEmpty else { return }
         sessionModel = model
-        if !attachments.isEmpty, let type = modelTypes[model] {
-            notice = type == "vlm" ? nil : Self.noImagesNotice(for: model)
+        if !attachments.isEmpty, let info = modelInfo[model] {
+            notice = info.modelType == "vlm" ? nil : Self.noImagesNotice(for: model)
         }
     }
 
@@ -284,11 +286,8 @@ final class AskAIController {
     }
 
     func setAvailableModels(_ models: [ModelOption]) {
-        availableModels = models
+        availableModels = models.filter(\.isChatModel)
         modelInfo = Dictionary(models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for model in models where modelTypes[model.id] == nil {
-            modelTypes[model.id] = model.modelType ?? ""
-        }
     }
 
     private func resetConversation() {
@@ -297,7 +296,7 @@ final class AskAIController {
         sessionAllowThinking = nil
         currentSessionID = nil
         currentSessionCreatedAt = nil
-        currentSessionTitle = nil
+        loadingSessionID = nil
     }
 
     // MARK: - History
@@ -326,22 +325,37 @@ final class AskAIController {
         let createdAt = currentSessionCreatedAt ?? Date()
         currentSessionID = id
         currentSessionCreatedAt = createdAt
-        history.save(
-            id: id,
-            createdAt: createdAt,
-            title: currentSessionTitle,
-            model: profile.model,
-            command: conversation.command,
-            allowThinking: profile.allowThinking,
-            systemPrompt: profile.systemPrompt,
-            turns: conversation.turns
-        )
+        do {
+            try history.save(
+                id: id,
+                createdAt: createdAt,
+                model: profile.model,
+                command: conversation.command,
+                allowThinking: profile.allowThinking,
+                systemPrompt: profile.systemPrompt,
+                turns: conversation.turns
+            )
+        } catch {
+            notice = Notice(text: error.localizedDescription)
+        }
     }
 
     func openHistorySession(_ id: UUID) async {
+        loadingSessionID = id
+        guard id != currentSessionID else {
+            showsHistory = false
+            inputFocus.focus()
+            return
+        }
         guard !conversation.isStreaming else { return }
-        saveCurrentConversation()
-        guard let loaded = await history.loadSession(id: id) else { return }
+        let loaded: AskAIHistoryStore.LoadedSession
+        do {
+            loaded = try await history.loadSession(id: id)
+        } catch {
+            notice = Notice(text: error.localizedDescription)
+            return
+        }
+        guard loadingSessionID == id else { return }
         let session = loaded.session
         let basePreset = session.command.flatMap { cmd in
             store.prefs.presets.first { $0.command == cmd }
@@ -364,6 +378,8 @@ final class AskAIController {
                 error: saved.error,
                 isStreaming: false,
                 wasStopped: saved.wasStopped,
+                activities: saved.activities ?? [],
+                exchanges: saved.exchanges ?? [],
                 replyStart: saved.replyStart,
                 usage: saved.usage
             )
@@ -373,21 +389,30 @@ final class AskAIController {
         sessionAllowThinking = session.allowThinking
         currentSessionID = session.id
         currentSessionCreatedAt = session.createdAt
-        currentSessionTitle = session.title
         showsHistory = false
         notice = nil
         inputFocus.focus()
     }
 
     func deleteHistorySession(_ id: UUID) {
-        history.delete(id: id)
+        do {
+            try history.delete(id: id)
+        } catch {
+            notice = Notice(text: error.localizedDescription)
+            return
+        }
         if currentSessionID == id {
             resetConversation()
         }
     }
 
     func clearHistory() {
-        history.clearAll()
+        do {
+            try history.clearAll()
+        } catch {
+            notice = Notice(text: error.localizedDescription)
+            return
+        }
         resetConversation()
     }
 
@@ -396,10 +421,10 @@ final class AskAIController {
         case .submit: submit()
         case .stop: conversation.stop()
         case .newConversation:
-            saveCurrentConversation()
+            notice = nil
+            conversation.stop()
             resetConversation()
             showsHistory = false
-            notice = nil
         case .copyLastAnswer: copyLastAnswer()
         case .captureScreenshot: captureScreenshot()
         case .toggleHistory: toggleHistory()
@@ -432,10 +457,16 @@ final class AskAIController {
         let files = fileAttachments
         let submittedDraft = draft
         guard let pending = resolveSend(hasImages: !images.isEmpty || !files.isEmpty) else { return }
+        let documentCount = files.count { !$0.isText }
+            + (pending.startsConversation ? 0 : conversation.resentDocumentCount)
+        guard documentCount <= AskAIFile.maxCount else {
+            notice = Self.tooManyDocumentsNotice
+            return
+        }
         let model = pending.profile.model
         // Screen capture is offered only to models known to read images.
         let needsModelType = pending.profile.tools.enabled && pending.profile.tools.screenCapture
-            && modelTypes[model] == nil
+            && modelInfo[model] == nil
         guard !images.isEmpty || needsModelType else {
             start(pending, images: [], files: files, submittedDraft: submittedDraft)
             return
@@ -449,7 +480,7 @@ final class AskAIController {
                 notice = refusal
                 return
             }
-            if modelTypes[model] == nil {
+            if modelInfo[model] == nil {
                 await refreshModelTypes()
             }
             start(pending, images: images, files: files, submittedDraft: submittedDraft)
@@ -543,11 +574,10 @@ final class AskAIController {
 
     private func dropModelTypesIfServerChanged() {
         let current = currentEndpoint()
-        guard current != modelTypesSource else { return }
-        modelTypes = [:]
+        guard current != modelInfoSource else { return }
         modelInfo = [:]
         availableModels = []
-        modelTypesSource = current
+        modelInfoSource = current
     }
 
     private func start(_ pending: PendingSend, images: [AskAIImage], files: [AskAIFile],
@@ -559,11 +589,10 @@ final class AskAIController {
             return
         }
         showsHistory = false
+        loadingSessionID = nil
         if pending.startsConversation {
-            saveCurrentConversation()
             currentSessionID = nil
             currentSessionCreatedAt = nil
-            currentSessionTitle = nil
             if pending.command != nil {
                 sessionModel = nil
                 sessionAllowThinking = nil
@@ -574,7 +603,7 @@ final class AskAIController {
             conversation.updateProfile(pending.profile, context: PromptContext(app: sourceApp))
         }
         let tools = AskAITool.tools(for: pending.profile.tools,
-                                    vision: modelTypes[pending.profile.model] == "vlm")
+                                    vision: modelInfo[pending.profile.model]?.modelType == "vlm")
         let runner = tools.isEmpty ? nil : AskAIToolRunner(endpoint: endpoint)
         // A reset during the image check leaves nothing to follow up on.
         // Keep the input so the user can send again.
@@ -593,31 +622,25 @@ final class AskAIController {
     /// Nil for a vision model, otherwise the notice that explains why images
     /// cannot go to `model`.
     private func imageRefusal(model: String) async -> Notice? {
-        if modelTypes[model] == nil {
+        if modelInfo[model] == nil {
             await refreshModelTypes()
         }
-        switch modelTypes[model] {
-        case .some("vlm"):
-            return nil
-        case .none:
+        guard let info = modelInfo[model] else {
             return Notice(text: String(
                 localized: "askai.notice.model_type_unknown",
                 defaultValue: "Couldn't check whether \(model) reads images. Make sure the server is running.",
                 comment: "Shown when the model list cannot be loaded to check image support"
             ))
-        default:
-            return Self.noImagesNotice(for: model)
         }
+        return info.modelType == "vlm" ? nil : Self.noImagesNotice(for: model)
     }
 
     private func refreshModelTypes() async {
         dropModelTypesIfServerChanged()
         guard let endpoint = currentEndpoint(),
               let models = try? await listModels(on: endpoint) else { return }
-        modelTypesSource = endpoint
-        modelTypes = Dictionary(models.map { ($0.id, $0.modelType ?? "") },
-                                uniquingKeysWith: { first, _ in first })
-        setAvailableModels(models.filter(\.isChatModel).map(ModelOption.init))
+        modelInfoSource = endpoint
+        setAvailableModels(models.map(ModelOption.init))
     }
 
     private static func noImagesNotice(for model: String) -> Notice {
@@ -626,6 +649,14 @@ final class AskAIController {
             defaultValue: "\(model) can't read images. Use a vision (VLM) model for questions with images.",
             comment: "Shown when an image is pasted or sent but the target model is not a vision model"
         ), offersSettings: true)
+    }
+
+    private static func unreadableFileNotice(_ filename: String) -> Notice {
+        Notice(text: String(
+            localized: "askai.notice.file_unreadable",
+            defaultValue: "Couldn't read \(filename).",
+            comment: "Shown when an attached file cannot be read or decoded"
+        ))
     }
 
     private static func unknownPresetNotice(_ command: String) -> Notice {
@@ -675,12 +706,20 @@ final class AskAIController {
         ))
     }
 
+    private static var tooManyDocumentsNotice: Notice {
+        Notice(text: String(
+            localized: "askai.notice.too_many_documents",
+            defaultValue: "A conversation can hold up to \(AskAIFile.maxCount) PDF, Word, or PowerPoint files. Press ⌘N to start a new one.",
+            comment: "Shown when a send would put more documents in an Ask AI conversation than the server accepts"
+        ))
+    }
+
     private static var screenCapturePermissionNotice: Notice {
         Notice(
             text: String(
                 localized: "askai.notice.screen_permission",
-                defaultValue: "Allow Screen Recording for oMLX in System Settings to capture the full screen.",
-                comment: "Shown when full-screen capture is triggered without Screen Recording permission"
+                defaultValue: "Allow Screen Recording for oMLX in System Settings to capture screenshots.",
+                comment: "Shown when a screenshot is taken without Screen Recording permission"
             ),
             offersScreenCaptureSettings: true
         )
@@ -739,42 +778,40 @@ final class AskAIController {
 
         for url in otherURLs {
             guard fileAttachments.count < AskAIFile.maxCount else {
-                notice = Self.tooManyFilesNotice
+                rejectAttachment(Self.tooManyFilesNotice)
                 break
             }
             switch await AskAIFile.load(from: url) {
             case .loaded(let file):
                 fileAttachments.append(file)
             case let .tooLarge(filename, limitMB):
-                notice = Notice(text: String(
+                rejectAttachment(Notice(text: String(
                     localized: "askai.notice.file_too_large",
                     defaultValue: "\(filename) exceeds the \(limitMB) MB limit.",
                     comment: "Shown when an attached file exceeds the Ask AI size limit"
-                ))
+                )))
             case .unsupported(let filename):
-                notice = Notice(text: String(
+                rejectAttachment(Notice(text: String(
                     localized: "askai.notice.file_unsupported",
                     defaultValue: "\(filename) isn't a supported attachment type.",
                     comment: "Shown when an attached file has an unsupported format"
-                ))
+                )))
             case .unreadable(let filename):
-                notice = Notice(text: String(
-                    localized: "askai.notice.file_unreadable",
-                    defaultValue: "Couldn't read \(filename).",
-                    comment: "Shown when an attached file cannot be read or decoded as text"
-                ))
+                rejectAttachment(Self.unreadableFileNotice(filename))
             }
         }
 
         guard !imageURLs.isEmpty else { return }
         guard let model = imageTargetModel() else { return }
         if let refusal = await imageRefusal(model: model) {
-            notice = refusal
-            submitAfterAttachments = false
+            rejectAttachment(refusal)
             return
         }
         for url in imageURLs {
-            guard let image = await AskAIImage.make(from: .file(url)) else { continue }
+            guard let image = await AskAIImage.make(from: .file(url)) else {
+                rejectAttachment(Self.unreadableFileNotice(url.lastPathComponent))
+                continue
+            }
             guard appendAttachment(image) else { break }
         }
     }
@@ -801,6 +838,10 @@ final class AskAIController {
             notice = refusal
             return
         }
+        guard screenAccessGranted() else {
+            notice = Self.screenCapturePermissionNotice
+            return
+        }
         switch store.prefs.screenshotMode {
         case .selection:
             let wasVisible = isPanelVisible
@@ -824,10 +865,6 @@ final class AskAIController {
                 notice = Notice(text: error.localizedDescription)
             }
         case .fullScreen:
-            guard screenAccessGranted() else {
-                notice = Self.screenCapturePermissionNotice
-                return
-            }
             do {
                 appendAttachment(try await fullScreenCapture())
             } catch {
@@ -853,8 +890,7 @@ final class AskAIController {
         Task {
             defer { finishAttachmentLoad() }
             if let refusal = await imageRefusal(model: model) {
-                notice = refusal
-                submitAfterAttachments = false
+                rejectAttachment(refusal)
                 return
             }
             for source in sources {
@@ -865,10 +901,16 @@ final class AskAIController {
         return true
     }
 
+    /// Also drops a queued send, which would go out without the attachment.
+    private func rejectAttachment(_ reason: Notice) {
+        notice = reason
+        submitAfterAttachments = false
+    }
+
     @discardableResult
     private func appendAttachment(_ image: AskAIImage) -> Bool {
         guard attachments.count < AskAIImage.maxCount else {
-            notice = Self.tooManyImagesNotice
+            rejectAttachment(Self.tooManyImagesNotice)
             return false
         }
         attachments.append(image)

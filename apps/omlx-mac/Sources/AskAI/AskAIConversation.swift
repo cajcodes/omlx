@@ -138,6 +138,16 @@ final class AskAIConversation {
         self.autoCopiedTurnID = nil
     }
 
+    /// Answered turns, which every follow-up resends.
+    private static func resent(_ history: [Turn]) -> [Turn] {
+        history.filter { $0.error == nil && !$0.reply.isEmpty }
+    }
+
+    /// Documents a follow-up resends. The server limits them per request.
+    var resentDocumentCount: Int {
+        Self.resent(turns).flatMap(\.files).count { !$0.isText }
+    }
+
     /// Prior answered turns plus the new question, after the system prompt.
     /// Earlier images and files are resent so follow-up questions can refer to them.
     static func messages(
@@ -149,7 +159,7 @@ final class AskAIConversation {
         if !system.isEmpty {
             out.append(ChatMessage(role: .system, content: system))
         }
-        for turn in history where turn.error == nil && !turn.reply.isEmpty {
+        for turn in resent(history) {
             out.append(ChatMessage(role: .user, content: turn.question,
                                    imageURLs: turn.images.map(\.dataURL),
                                    files: turn.files.map(\.chatFilePart)))

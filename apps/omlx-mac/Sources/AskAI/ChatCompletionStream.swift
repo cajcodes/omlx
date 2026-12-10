@@ -4,13 +4,13 @@
 
 import Foundation
 
-enum ChatFilePart: Equatable, Sendable {
+enum ChatFilePart: Codable, Equatable, Sendable {
     case document(filename: String, dataURL: String)
     case text(String)
 }
 
-struct ChatMessage: Equatable, Sendable {
-    enum Role: String, Sendable { case system, user, assistant, tool }
+struct ChatMessage: Codable, Equatable, Sendable {
+    enum Role: String, Codable, Sendable { case system, user, assistant, tool }
     let role: Role
     let content: String
     /// `data:` image URLs, sent as image parts before the text.
@@ -24,7 +24,7 @@ struct ChatMessage: Equatable, Sendable {
 }
 
 /// A function call the model asked for, with its arguments as JSON text.
-struct ChatToolCall: Equatable, Sendable {
+struct ChatToolCall: Codable, Equatable, Sendable {
     var id: String
     var name: String
     var arguments: String
