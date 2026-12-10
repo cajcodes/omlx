@@ -26,6 +26,7 @@ final class AskAIConversation {
         var exchanges: [ChatMessage] = []
         /// Where the text after the last tool round starts in `answer`.
         var replyStart = 0
+        var usage: ChatStreamUsage?
 
         /// The final answer, without text written before tool calls.
         var reply: String { String(answer.dropFirst(replyStart)) }
@@ -116,7 +117,8 @@ final class AskAIConversation {
     /// Returns false when there is no profile or an answer is still streaming.
     /// Tools are offered only with a runner to run their calls.
     @discardableResult
-    func send(_ question: String, images: [AskAIImage] = [], gpuPowerLimitW: Int? = nil,
+    func send(_ question: String, images: [AskAIImage] = [],
+              explicitEnableThinking: Bool = false, gpuPowerLimitW: Int? = nil,
               tools: [ChatTool] = [], using client: some ChatStreaming,
               runner: (any AskAIToolRunning)? = nil) -> Bool {
         guard let profile, !isStreaming else { return false }
@@ -137,6 +139,7 @@ final class AskAIConversation {
                         model: profile.model,
                         messages: base + exchanges,
                         allowThinking: profile.allowThinking,
+                        explicitEnableThinking: explicitEnableThinking,
                         gpuPowerLimitW: gpuPowerLimitW,
                         tools: round < Self.maxToolRounds ? tools : []
                     )
@@ -181,6 +184,8 @@ final class AskAIConversation {
                     if let name = delta.name { call.name = name }
                     call.arguments += delta.arguments ?? ""
                     calls[delta.index] = call
+                case .usage(let usage):
+                    recordUsage(usage, for: id, generation: gen)
                 }
                 // Batch deltas: Markdown re-parses the whole answer per update.
                 if ContinuousClock.now - lastFlush >= .milliseconds(50) {
@@ -263,6 +268,11 @@ final class AskAIConversation {
               let index = turns.firstIndex(where: { $0.id == id }) else { return }
         turns[index].answer += content
         turns[index].reasoning += reasoning
+    }
+
+    private func recordUsage(_ usage: ChatStreamUsage, for id: UUID, generation gen: Int) {
+        guard gen == generation, let index = turns.firstIndex(where: { $0.id == id }) else { return }
+        turns[index].usage = usage
     }
 
     private func finish(_ id: UUID, generation gen: Int, error: Error?) {

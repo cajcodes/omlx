@@ -135,19 +135,12 @@ struct AskAIScreen: View {
         )
     }
 
-    /// Chat-capable models only; embedding, audio, and virtual entries
-    /// cannot answer a chat request.
-    static func isChatModel(type: String?, virtual: Bool?) -> Bool {
-        let type = type ?? ""
-        return (type.isEmpty || type == "llm" || type == "vlm") && virtual != true
-    }
-
     private func loadModels() async {
         do {
             guard let endpoint = services.askAI.currentEndpoint() else { throw OMLXClientError.invalidURL }
             let all = try await services.askAI.listModels(on: endpoint)
             gpuPowerLimitSupported = all.first?.gpuPowerLimitSupported
-            models = all.filter { Self.isChatModel(type: $0.modelType, virtual: $0.virtual) }.map(\.id)
+            models = all.filter(\.isChatModel).map(\.id)
             voiceModels = all.filter { $0.realtimeVoice == true && $0.virtual != true }.map(\.id)
             visionModels = Set(all.filter { $0.modelType == "vlm" }.map(\.id))
             modelsUnavailable = false
@@ -427,9 +420,7 @@ private struct ServerSection: View {
         check = .checking
         do {
             let all = try await endpoint.remoteModels()
-            check = .connected(models: all.filter {
-                AskAIScreen.isChatModel(type: $0.modelType, virtual: $0.virtual)
-            }.count)
+            check = .connected(models: all.filter(\.isChatModel).count)
         } catch {
             check = .failed(Self.message(for: error, endpoint: endpoint))
         }

@@ -14,6 +14,31 @@ final class AskAIController {
         var offersSettings = false
     }
 
+    struct ModelOption: Equatable, Identifiable, Sendable {
+        let id: String
+        let modelType: String?
+        let loaded: Bool
+        let thinkingDefault: Bool?
+        let thinkingForced: Bool?
+
+        init(id: String, modelType: String? = nil, loaded: Bool = false,
+             thinkingDefault: Bool? = nil, thinkingForced: Bool? = nil) {
+            self.id = id
+            self.modelType = modelType
+            self.loaded = loaded
+            self.thinkingDefault = thinkingDefault
+            self.thinkingForced = thinkingForced
+        }
+
+        init(_ dto: ModelDTO) {
+            self.id = dto.id
+            self.modelType = dto.modelType
+            self.loaded = dto.loaded
+            self.thinkingDefault = dto.thinkingDefault
+            self.thinkingForced = dto.thinkingForced
+        }
+    }
+
     let store: AskAIStore
     let conversation = AskAIConversation()
     /// Voice mode shares this store and hears about its preference changes.
@@ -31,6 +56,10 @@ final class AskAIController {
     private(set) var notice: Notice?
     private(set) var hotKeyError: String?
     private(set) var showsCopied = false
+    private(set) var availableModels: [ModelOption] = []
+    /// Per-conversation overrides; cleared when a new conversation starts.
+    private(set) var sessionModel: String?
+    private(set) var sessionAllowThinking: Bool?
     /// Panel size limits for the current screen and position, set by the
     /// panel controller.
     private(set) var panelWidth = CGFloat(AskAIPrefs.defaultPanelWidth)
@@ -45,6 +74,7 @@ final class AskAIController {
     @ObservationIgnored private var copiedToken = 0
     /// Model id -> `model_type` from the server's model list, for the image check.
     @ObservationIgnored private var modelTypes: [String: String] = [:]
+    @ObservationIgnored private var modelInfo: [String: ModelOption] = [:]
     @ObservationIgnored private var modelTypesSource: AskAIEndpoint?
     @ObservationIgnored private var isSubmitting = false
     @ObservationIgnored private var lastClosedAt = Date.distantPast
@@ -139,7 +169,7 @@ final class AskAIController {
         let lastUse = max(conversation.lastActivity, lastClosedAt)
         if !conversation.isStreaming,
            Date().timeIntervalSince(lastUse) > store.prefs.newConversationAfter {
-            conversation.reset()
+            resetConversation()
         }
         notice = nil
         // The panel never activates oMLX, so the user's app is still in front.
@@ -148,12 +178,8 @@ final class AskAIController {
         self.panel = panel
         panel.show(animated: animated)
         inputFocus.focus()
-        // Model types only feed the image check and rarely change; a miss
-        // refreshes on demand.
         dropModelTypesIfServerChanged()
-        if modelTypes.isEmpty {
-            Task { await refreshModelTypes() }
-        }
+        Task { await refreshModelTypes() }
     }
 
     func hidePanel() {
@@ -190,6 +216,13 @@ final class AskAIController {
         return Array(AskAIInput.suggestions(for: draft, presets: store.prefs.presets).prefix(6))
     }
 
+    var draftPreset: AskAIPreset? {
+        if case .preset(let preset, _) = AskAIInput.parse(draft, presets: store.prefs.presets) {
+            return preset
+        }
+        return nil
+    }
+
     /// Preset command and model the next send would use, for the footer.
     var pendingTarget: (command: String?, model: String)? {
         switch AskAIInput.parse(draft, presets: store.prefs.presets) {
@@ -199,11 +232,53 @@ final class AskAIController {
             return nil
         case .plain:
             if let profile = conversation.profile {
-                return (conversation.command, profile.model)
+                return (conversation.command, sessionModel ?? profile.model)
             }
-            let model = store.prefs.defaultModel
+            let model = sessionModel ?? store.prefs.defaultModel
             return model.isEmpty ? nil : (nil, model)
         }
+    }
+
+    var isThinkingForced: Bool {
+        guard let model = pendingTarget?.model else { return false }
+        return modelInfo[model]?.thinkingForced == true
+    }
+
+    var effectiveAllowThinking: Bool {
+        if isThinkingForced { return true }
+        if let preset = draftPreset { return preset.allowThinking }
+        if let sessionAllowThinking { return sessionAllowThinking }
+        if let profile = conversation.profile {
+            return currentBaseProfile(command: conversation.command, fallback: profile).allowThinking
+        }
+        return store.prefs.defaultAllowThinking
+    }
+
+    func selectSessionModel(_ model: String) {
+        guard !conversation.isStreaming, draftPreset == nil, !model.isEmpty else { return }
+        sessionModel = model
+        if !attachments.isEmpty, let type = modelTypes[model] {
+            notice = type == "vlm" ? nil : Self.noImagesNotice(for: model)
+        }
+    }
+
+    func toggleSessionThinking() {
+        guard !conversation.isStreaming, draftPreset == nil, !isThinkingForced else { return }
+        sessionAllowThinking = !effectiveAllowThinking
+    }
+
+    func setAvailableModels(_ models: [ModelOption]) {
+        availableModels = models
+        modelInfo = Dictionary(models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for model in models where modelTypes[model.id] == nil {
+            modelTypes[model.id] = model.modelType ?? ""
+        }
+    }
+
+    private func resetConversation() {
+        conversation.reset()
+        sessionModel = nil
+        sessionAllowThinking = nil
     }
 
     func handle(_ command: AskAIInputCommand) {
@@ -211,7 +286,7 @@ final class AskAIController {
         case .submit: submit()
         case .stop: conversation.stop()
         case .newConversation:
-            conversation.reset()
+            resetConversation()
             notice = nil
         case .copyLastAnswer: copyLastAnswer()
         case .escape: escape()
@@ -222,11 +297,12 @@ final class AskAIController {
     }
 
     /// What a submit resolved to before any async check.
-    private struct PendingSend {
+    struct PendingSend: Equatable {
         let profile: AskAIProfile
         let command: String?
         let text: String
         let startsConversation: Bool
+        let explicitEnableThinking: Bool
     }
 
     func submit() {
@@ -265,7 +341,7 @@ final class AskAIController {
         }
     }
 
-    private func resolveSend(hasImages: Bool) -> PendingSend? {
+    func resolveSend(hasImages: Bool) -> PendingSend? {
         switch AskAIInput.parse(draft, presets: store.prefs.presets) {
         case .unknownCommand(let command):
             notice = Self.unknownPresetNotice(command)
@@ -283,27 +359,37 @@ final class AskAIController {
                 notice = Self.missingModelNotice
                 return nil
             }
-            return PendingSend(profile: preset.profile, command: preset.command,
-                               text: body, startsConversation: true)
+            var profile = preset.profile
+            let info = modelInfo[profile.model]
+            let forced = info?.thinkingForced == true
+            if forced { profile.allowThinking = true }
+            let explicitThinking = profile.allowThinking && !forced && info?.thinkingDefault == false
+            return PendingSend(profile: profile, command: preset.command,
+                               text: body, startsConversation: true,
+                               explicitEnableThinking: explicitThinking)
         case .plain(let text):
             guard !text.isEmpty || hasImages else { return nil }
-            if let profile = conversation.profile {
-                return PendingSend(profile: currentProfile(command: conversation.command, fallback: profile),
-                                   command: conversation.command, text: text, startsConversation: false)
+            let startsConversation = conversation.profile == nil
+            let base = if let profile = conversation.profile {
+                currentBaseProfile(command: conversation.command, fallback: profile)
+            } else {
+                store.prefs.defaultProfile
             }
-            let profile = store.prefs.defaultProfile
+            let (profile, explicitThinking) = applySessionOverrides(to: base)
             guard !profile.model.isEmpty else {
                 notice = Self.noDefaultModelNotice
                 return nil
             }
-            return PendingSend(profile: profile, command: nil, text: text, startsConversation: true)
+            return PendingSend(profile: profile, command: conversation.profile == nil ? nil : conversation.command,
+                               text: text, startsConversation: startsConversation,
+                               explicitEnableThinking: explicitThinking)
         }
     }
 
     /// Latest settings for the conversation's preset, or the default profile
     /// for a plain conversation, so a toggle such as Auto Copy changed
     /// mid-conversation applies to the next follow-up.
-    private func currentProfile(command: String?, fallback: AskAIProfile) -> AskAIProfile {
+    private func currentBaseProfile(command: String?, fallback: AskAIProfile) -> AskAIProfile {
         let latest = if let command {
             store.prefs.presets.first { $0.command == command }?.profile
         } else {
@@ -311,6 +397,21 @@ final class AskAIController {
         }
         guard let latest, !latest.model.isEmpty else { return fallback }
         return latest
+    }
+
+    private func applySessionOverrides(to base: AskAIProfile) -> (AskAIProfile, Bool) {
+        var profile = base
+        if let sessionModel { profile.model = sessionModel }
+        let info = modelInfo[profile.model]
+        let forced = info?.thinkingForced == true
+        if forced {
+            profile.allowThinking = true
+        } else if let sessionAllowThinking {
+            profile.allowThinking = sessionAllowThinking
+        }
+        let explicitThinking = profile.allowThinking && !forced
+            && (sessionAllowThinking == true || info?.thinkingDefault == false)
+        return (profile, explicitThinking)
     }
 
     /// Nil when "another server" is chosen but its address is empty or invalid.
@@ -329,6 +430,8 @@ final class AskAIController {
         let current = currentEndpoint()
         guard current != modelTypesSource else { return }
         modelTypes = [:]
+        modelInfo = [:]
+        availableModels = []
         modelTypesSource = current
     }
 
@@ -340,6 +443,10 @@ final class AskAIController {
             return
         }
         if pending.startsConversation {
+            if pending.command != nil {
+                sessionModel = nil
+                sessionAllowThinking = nil
+            }
             conversation.begin(profile: pending.profile, command: pending.command,
                                context: PromptContext(app: sourceApp))
         } else {
@@ -351,6 +458,7 @@ final class AskAIController {
         // A reset during the image check leaves nothing to follow up on.
         // Keep the input so the user can send again.
         guard conversation.send(pending.text, images: images,
+                                explicitEnableThinking: pending.explicitEnableThinking,
                                 gpuPowerLimitW: store.prefs.requestGPUPowerLimit,
                                 tools: tools,
                                 using: ChatCompletionClient(url: url, apiKey: endpoint.apiKey),
@@ -376,11 +484,7 @@ final class AskAIController {
                 comment: "Shown when the model list cannot be loaded to check image support"
             ))
         default:
-            return Notice(text: String(
-                localized: "askai.notice.model_no_images",
-                defaultValue: "\(model) can't read images. Use a vision (VLM) model for questions with images.",
-                comment: "Shown when an image is pasted or sent but the target model is not a vision model"
-            ), offersSettings: true)
+            return Self.noImagesNotice(for: model)
         }
     }
 
@@ -391,6 +495,15 @@ final class AskAIController {
         modelTypesSource = endpoint
         modelTypes = Dictionary(models.map { ($0.id, $0.modelType ?? "") },
                                 uniquingKeysWith: { first, _ in first })
+        setAvailableModels(models.filter(\.isChatModel).map(ModelOption.init))
+    }
+
+    private static func noImagesNotice(for model: String) -> Notice {
+        Notice(text: String(
+            localized: "askai.notice.model_no_images",
+            defaultValue: "\(model) can't read images. Use a vision (VLM) model for questions with images.",
+            comment: "Shown when an image is pasted or sent but the target model is not a vision model"
+        ), offersSettings: true)
     }
 
     private static func unknownPresetNotice(_ command: String) -> Notice {
@@ -472,7 +585,7 @@ final class AskAIController {
             }
             return preset.model
         case .plain:
-            let model = conversation.profile?.model ?? store.prefs.defaultModel
+            let model = sessionModel ?? conversation.profile?.model ?? store.prefs.defaultModel
             guard !model.isEmpty else {
                 notice = Self.noDefaultModelNotice
                 return nil

@@ -579,6 +579,126 @@ final class AskAITests: XCTestCase {
         XCTAssertEqual(kept.talk.systemPrompt, "")
     }
 
+    func testStreamUsageEncodingAndParsing() throws {
+        let body = try JSONSerialization.jsonObject(
+            with: ChatCompletionBody(
+                model: "m",
+                messages: [ChatMessage(role: .user, content: "hi")],
+                allowThinking: true,
+                explicitEnableThinking: true
+            ).encoded()
+        ) as! [String: Any]
+        XCTAssertEqual((body["stream_options"] as? [String: Bool])?["include_usage"], true)
+        XCTAssertEqual((body["chat_template_kwargs"] as? [String: Bool])?["enable_thinking"], true)
+
+        let line = #"""
+        data: {"id":"chatcmpl-1","model":"m","choices":[],"usage":{"prompt_tokens":42,"completion_tokens":184,"generation_tokens_per_second":42.34,"prompt_tokens_per_second":310.5,"time_to_first_visible_token":0.24,"total_time":4.58}}
+        """#
+        XCTAssertEqual(
+            try ChatStreamLine.parse(line),
+            .usage(ChatStreamUsage(
+                promptTokens: 42,
+                completionTokens: 184,
+                generationTokensPerSecond: 42.34,
+                promptTokensPerSecond: 310.5,
+                timeToFirstVisibleToken: 0.24,
+                totalTime: 4.58
+            ))
+        )
+        XCTAssertEqual(
+            AskAIUsageFormat.summary(ChatStreamUsage(completionTokens: 184, generationTokensPerSecond: 42.34)),
+            "42.3 tok/s · 184 tokens"
+        )
+        XCTAssertNil(AskAIUsageFormat.summary(ChatStreamUsage()))
+    }
+
+    @MainActor
+    func testConversationCapturesFinalRoundUsage() async throws {
+        let round0Usage = ChatStreamUsage(promptTokens: 20, completionTokens: 15, generationTokensPerSecond: 50.0)
+        let round1Usage = ChatStreamUsage(promptTokens: 80, completionTokens: 120, generationTokensPerSecond: 41.2)
+        let chat = ScriptedChat([
+            [.toolCall(ChatToolCallDelta(index: 0, id: "c1", name: "web_search", arguments: #"{"query":"mlx"}"#)),
+             .usage(round0Usage)],
+            [.content("Done."), .usage(round1Usage)],
+        ])
+        let conversation = AskAIConversation()
+        conversation.begin(
+            profile: AskAIProfile(model: "m", systemPrompt: "", allowThinking: false, autoCopy: false),
+            command: nil
+        )
+        XCTAssertTrue(conversation.send("q", tools: [AskAITool.webSearch], using: chat, runner: StubToolRunner()))
+        try await waitUntilDone(conversation)
+        XCTAssertEqual(conversation.turns.first?.usage, round1Usage)
+        XCTAssertEqual((chat.bodies[0]["stream_options"] as? [String: Bool])?["include_usage"], true)
+    }
+
+    @MainActor
+    func testSessionModelAndThinkingOverridesResetAndRespectPresets() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AskAITests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = AskAIStore(url: dir.appendingPathComponent("ask-ai.json"))
+        store.prefs.defaultModel = "qwen-default"
+        store.prefs.defaultAllowThinking = false
+        store.prefs.presets = [
+            AskAIPreset(command: "fast", model: "preset-model", allowThinking: false),
+        ]
+
+        let controller = AskAIController(store: store)
+        controller.setAvailableModels([
+            AskAIController.ModelOption(id: "qwen-default", modelType: "llm", loaded: true, thinkingDefault: true, thinkingForced: false),
+            AskAIController.ModelOption(id: "gemma-4", modelType: "vlm", loaded: false, thinkingDefault: false, thinkingForced: false),
+            AskAIController.ModelOption(id: "k2-think", modelType: "llm", loaded: false, thinkingDefault: true, thinkingForced: true),
+        ])
+
+        XCTAssertEqual(controller.pendingTarget?.model, "qwen-default")
+        XCTAssertFalse(controller.effectiveAllowThinking)
+
+        // Switching model and thinking applies only to the current conversation, not prefs.
+        controller.selectSessionModel("gemma-4")
+        controller.toggleSessionThinking()
+        XCTAssertEqual(controller.pendingTarget?.model, "gemma-4")
+        XCTAssertTrue(controller.effectiveAllowThinking)
+        XCTAssertEqual(store.prefs.defaultModel, "qwen-default")
+        XCTAssertFalse(store.prefs.defaultAllowThinking)
+
+        controller.draft = "hello"
+        let resolved = try XCTUnwrap(controller.resolveSend(hasImages: false))
+        XCTAssertEqual(resolved.profile.model, "gemma-4")
+        XCTAssertTrue(resolved.profile.allowThinking)
+        XCTAssertTrue(resolved.explicitEnableThinking)
+
+        // Typing a /preset command takes precedence over session overrides.
+        controller.draft = "/fast summarize"
+        XCTAssertEqual(controller.pendingTarget?.command, "fast")
+        XCTAssertEqual(controller.pendingTarget?.model, "preset-model")
+        XCTAssertFalse(controller.effectiveAllowThinking)
+        let presetSend = try XCTUnwrap(controller.resolveSend(hasImages: false))
+        XCTAssertEqual(presetSend.profile.model, "preset-model")
+        XCTAssertEqual(presetSend.command, "fast")
+        XCTAssertFalse(presetSend.profile.allowThinking)
+
+        // Thinking-forced models lock thinking on and omit explicit enable_thinking.
+        controller.draft = "reason"
+        controller.selectSessionModel("k2-think")
+        XCTAssertTrue(controller.isThinkingForced)
+        XCTAssertTrue(controller.effectiveAllowThinking)
+        controller.toggleSessionThinking()
+        XCTAssertTrue(controller.effectiveAllowThinking)
+        let forcedSend = try XCTUnwrap(controller.resolveSend(hasImages: false))
+        XCTAssertTrue(forcedSend.profile.allowThinking)
+        XCTAssertFalse(forcedSend.explicitEnableThinking)
+
+        // New conversation clears both session overrides.
+        controller.handle(.newConversation)
+        XCTAssertNil(controller.sessionModel)
+        XCTAssertNil(controller.sessionAllowThinking)
+        XCTAssertEqual(controller.pendingTarget?.model, "qwen-default")
+        XCTAssertFalse(controller.effectiveAllowThinking)
+    }
+
     @MainActor
     private func waitUntilDone(_ conversation: AskAIConversation) async throws {
         let deadline = ContinuousClock.now + .seconds(5)

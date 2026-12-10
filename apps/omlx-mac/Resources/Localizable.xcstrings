@@ -55041,6 +55041,126 @@
         }
       }
     },
+    "askai.model_picker.help" : {
+      "comment" : "Tooltip on the inline model picker in the Ask AI footer",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch model for this conversation"
+          }
+        }
+      }
+    },
+    "askai.thinking.toggle.forced" : {
+      "comment" : "Tooltip on the locked thinking toggle when the model forces thinking",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thinking is always enabled for this model"
+          }
+        }
+      }
+    },
+    "askai.thinking.toggle.off" : {
+      "comment" : "Tooltip on the inline thinking toggle when disabled",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thinking off for this conversation. Click to turn on."
+          }
+        }
+      }
+    },
+    "askai.thinking.toggle.on" : {
+      "comment" : "Tooltip on the inline thinking toggle when enabled",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thinking on for this conversation. Click to turn off."
+          }
+        }
+      }
+    },
+    "askai.usage.prefill_speed" : {
+      "comment" : "Prefill speed in the Ask AI speed tooltip",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prefill: %@ tok/s"
+          }
+        }
+      }
+    },
+    "askai.usage.prompt_tokens" : {
+      "comment" : "Prompt token count in the Ask AI speed tooltip",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prompt: %lld tokens"
+          }
+        }
+      }
+    },
+    "askai.usage.speed" : {
+      "comment" : "Generation speed shown under an Ask AI answer",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ tok/s"
+          }
+        }
+      }
+    },
+    "askai.usage.tokens" : {
+      "comment" : "Generated token count shown under an Ask AI answer",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld tokens"
+          }
+        }
+      }
+    },
+    "askai.usage.total_time" : {
+      "comment" : "Total generation time in the Ask AI speed tooltip",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total: %@s"
+          }
+        }
+      }
+    },
+    "askai.usage.ttft" : {
+      "comment" : "Time to first visible token in the Ask AI speed tooltip",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TTFT: %@s"
+          }
+        }
+      }
+    },
     "askai.hotkey.recording" : {
       "comment" : "Hotkey recorder label while waiting for a key press",
       "extractionState" : "manual",

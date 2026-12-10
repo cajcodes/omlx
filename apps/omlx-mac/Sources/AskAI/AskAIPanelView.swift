@@ -212,18 +212,19 @@ struct AskAIPanelView: View {
     // MARK: Footer
 
     private var footer: some View {
-        HStack(spacing: 12) {
-            if let target = controller.pendingTarget {
+        let target = controller.pendingTarget
+        return HStack(spacing: 10) {
+            if target != nil || !controller.availableModels.isEmpty {
                 HStack(spacing: 6) {
-                    if let command = target.command {
+                    if let command = target?.command {
                         Text("/\(command)")
                             .font(.omlxMono(DesignTokens.FontSize.subheadline, weight: .medium))
                             .foregroundStyle(theme.accent)
                     }
-                    Text(target.model)
-                        .foregroundStyle(theme.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    modelPicker(selectedModel: target?.model)
+                    if target != nil {
+                        thinkingButton
+                    }
                 }
             }
             Spacer(minLength: 8)
@@ -233,6 +234,7 @@ struct AskAIPanelView: View {
             }
             Text(hintText)
                 .foregroundStyle(theme.textTertiary)
+                .lineLimit(1)
             Button {
                 controller.openSettings()
             } label: {
@@ -245,6 +247,98 @@ struct AskAIPanelView: View {
         .font(.omlxText(DesignTokens.FontSize.subheadline))
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
+    }
+
+    @ViewBuilder
+    private func modelPicker(selectedModel: String?) -> some View {
+        let labelText = selectedModel ?? String(
+            localized: "askai.model.select_placeholder",
+            defaultValue: "Select model…",
+            comment: "Placeholder option at the top of the Ask AI model picker"
+        )
+        let canPick = !controller.availableModels.isEmpty && controller.draftPreset == nil
+        if canPick {
+            Menu {
+                ForEach(controller.availableModels) { model in
+                    Toggle(isOn: Binding(
+                        get: { model.id == selectedModel },
+                        set: { _ in
+                            controller.selectSessionModel(model.id)
+                            controller.inputFocus.focus()
+                        }
+                    )) {
+                        Text(model.loaded ? "\(model.id) ●" : model.id)
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(labelText)
+                        .foregroundStyle(selectedModel == nil ? theme.textTertiary : theme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8.5, weight: .medium))
+                        .foregroundStyle(theme.textTertiary)
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize(horizontal: false, vertical: true)
+            .disabled(conversation.isStreaming)
+            .help(String(localized: "askai.model_picker.help",
+                         defaultValue: "Switch model for this conversation",
+                         comment: "Tooltip on the inline model picker in the Ask AI footer"))
+        } else if let selectedModel {
+            Text(selectedModel)
+                .foregroundStyle(theme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+    }
+
+    private var thinkingButton: some View {
+        let on = controller.effectiveAllowThinking
+        let forced = controller.isThinkingForced
+        let disabled = conversation.isStreaming || forced || controller.draftPreset != nil
+        return Button {
+            controller.toggleSessionThinking()
+            controller.inputFocus.focus()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "brain")
+                    .font(.system(size: 11, weight: .medium))
+                if forced {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 8.5, weight: .semibold))
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .foregroundStyle(on ? theme.accent : theme.textTertiary)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(on ? theme.accentSoft : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(thinkingHelpText(on: on, forced: forced))
+    }
+
+    private func thinkingHelpText(on: Bool, forced: Bool) -> String {
+        if forced {
+            return String(localized: "askai.thinking.toggle.forced",
+                          defaultValue: "Thinking is always enabled for this model",
+                          comment: "Tooltip on the locked thinking toggle when the model forces thinking")
+        }
+        return on
+            ? String(localized: "askai.thinking.toggle.on",
+                     defaultValue: "Thinking on for this conversation. Click to turn off.",
+                     comment: "Tooltip on the inline thinking toggle when enabled")
+            : String(localized: "askai.thinking.toggle.off",
+                     defaultValue: "Thinking off for this conversation. Click to turn on.",
+                     comment: "Tooltip on the inline thinking toggle when disabled")
     }
 
     private var hintText: String {
@@ -430,6 +524,12 @@ private struct TurnView: View {
                             .foregroundStyle(theme.successText)
                     }
                     Spacer(minLength: 0)
+                    if let summary = AskAIUsageFormat.summary(turn.usage) {
+                        Text(summary)
+                            .foregroundStyle(theme.textTertiary)
+                            .monospacedDigit()
+                            .help(AskAIUsageFormat.detail(turn.usage) ?? summary)
+                    }
                     CopyIconButton(
                         value: turn.reply.trimmingCharacters(in: .whitespacesAndNewlines),
                         helpText: AskAIStrings.copyAnswer
@@ -443,6 +543,54 @@ private struct TurnView: View {
 
 private extension TurnView {
     var toolRunning: Bool { turn.activities.contains(where: \.isRunning) }
+}
+
+enum AskAIUsageFormat {
+    static func summary(_ usage: ChatStreamUsage?) -> String? {
+        guard let usage else { return nil }
+        var parts: [String] = []
+        if let tps = usage.generationTokensPerSecond, tps > 0 {
+            let speed = String(format: "%.1f", tps)
+            parts.append(String(localized: "askai.usage.speed",
+                                defaultValue: "\(speed) tok/s",
+                                comment: "Generation speed shown under an Ask AI answer"))
+        }
+        if let tokens = usage.completionTokens, tokens > 0 {
+            parts.append(String(localized: "askai.usage.tokens",
+                                defaultValue: "\(tokens) tokens",
+                                comment: "Generated token count shown under an Ask AI answer"))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    static func detail(_ usage: ChatStreamUsage?) -> String? {
+        guard let usage else { return nil }
+        var parts: [String] = []
+        if let prompt = usage.promptTokens, prompt > 0 {
+            parts.append(String(localized: "askai.usage.prompt_tokens",
+                                defaultValue: "Prompt: \(prompt) tokens",
+                                comment: "Prompt token count in the Ask AI speed tooltip"))
+        }
+        if let ptps = usage.promptTokensPerSecond, ptps > 0 {
+            let speed = String(format: "%.1f", ptps)
+            parts.append(String(localized: "askai.usage.prefill_speed",
+                                defaultValue: "Prefill: \(speed) tok/s",
+                                comment: "Prefill speed in the Ask AI speed tooltip"))
+        }
+        if let ttft = usage.timeToFirstVisibleToken, ttft > 0 {
+            let seconds = String(format: "%.2f", ttft)
+            parts.append(String(localized: "askai.usage.ttft",
+                                defaultValue: "TTFT: \(seconds)s",
+                                comment: "Time to first visible token in the Ask AI speed tooltip"))
+        }
+        if let total = usage.totalTime, total > 0 {
+            let seconds = String(format: "%.2f", total)
+            parts.append(String(localized: "askai.usage.total_time",
+                                defaultValue: "Total: \(seconds)s",
+                                comment: "Total generation time in the Ask AI speed tooltip"))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 }
 
 private struct ToolActivityRow: View {
