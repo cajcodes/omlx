@@ -38,6 +38,7 @@ struct AskAIPanelView: View {
     /// Follows streamed text until the user scrolls up, then again once
     /// they scroll back to the bottom.
     @State private var followsBottom = true
+    @FocusState private var searchFocused: Bool
 
     private var conversation: AskAIConversation { controller.conversation }
 
@@ -233,7 +234,8 @@ struct AskAIPanelView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 ForEach(conversation.turns) { turn in
-                    TurnView(turn: turn, autoCopied: conversation.autoCopiedTurnID == turn.id)
+                    TurnView(turn: turn, autoCopied: conversation.autoCopiedTurnID == turn.id,
+                             onRetry: turn.id == conversation.failedTurn?.id ? { controller.retryFailedTurn() } : nil)
                 }
             }
             .padding(.horizontal, 10)
@@ -285,6 +287,8 @@ struct AskAIPanelView: View {
                     )
                     .textFieldStyle(.plain)
                     .font(.omlxText(DesignTokens.FontSize.callout))
+                    .focused($searchFocused)
+                    .onAppear { searchFocused = true }
                     if !controller.historyQuery.isEmpty {
                         Button {
                             controller.historyQuery = ""
@@ -316,18 +320,10 @@ struct AskAIPanelView: View {
                     .font(.omlxText(DesignTokens.FontSize.subheadline))
                 }
                 .buttonStyle(.omlx(.normal, size: .small))
+                .keyboardShortcut("n")
 
                 if !controller.history.summaries.isEmpty {
-                    Button {
-                        controller.clearHistory()
-                    } label: {
-                        Text(String(localized: "askai.history.clear",
-                                    defaultValue: "Clear",
-                                    comment: "Button in Ask AI history to delete all saved conversations"))
-                            .font(.omlxText(DesignTokens.FontSize.subheadline))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(theme.textTertiary)
+                    ClearHistoryButton(onClear: { controller.clearHistory() })
                 }
             }
             .padding(.horizontal, 16)
@@ -406,6 +402,7 @@ struct AskAIPanelView: View {
                 Image(systemName: "clock.arrow.circlepath")
             }
             .buttonStyle(.plain)
+            .keyboardShortcut("y")
             .foregroundStyle(controller.showsHistory ? theme.accent : theme.textTertiary)
             .help(String(localized: "askai.history.help",
                          defaultValue: "History (⌘Y)",
@@ -693,6 +690,7 @@ private struct SuggestionList: View {
 private struct TurnView: View {
     let turn: AskAIConversation.Turn
     let autoCopied: Bool
+    let onRetry: (() -> Void)?
 
     @Environment(\.omlxTheme) private var theme
 
@@ -746,11 +744,20 @@ private struct TurnView: View {
 
             if let error = turn.error {
                 // Some server errors append the full model list.
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.omlxText(DesignTokens.FontSize.callout))
-                    .foregroundStyle(theme.redDot)
-                    .lineLimit(3)
-                    .help(error)
+                HStack(spacing: 8) {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(.omlxText(DesignTokens.FontSize.callout))
+                        .foregroundStyle(theme.redDot)
+                        .lineLimit(3)
+                        .help(error)
+                    if let onRetry {
+                        Spacer(minLength: 0)
+                        Button(String(localized: "askai.turn.retry", defaultValue: "Retry",
+                                      comment: "Button next to a failed Ask AI answer that sends the question again"),
+                               action: onRetry)
+                            .buttonStyle(.omlx(.normal, size: .small))
+                    }
+                }
             }
 
             if !turn.isStreaming && !turn.reply.isEmpty {
@@ -895,6 +902,38 @@ private struct ThinkingView: View {
             .font(.omlxText(DesignTokens.FontSize.callout, weight: .medium))
             .foregroundStyle(theme.textSecondary)
         }
+    }
+}
+
+/// Confirms inline, because a dialog would take key focus and hide the panel.
+private struct ClearHistoryButton: View {
+    let onClear: () -> Void
+
+    @State private var isConfirming = false
+    @Environment(\.omlxTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if isConfirming {
+                Button(String(localized: "askai.history.clear.confirm", defaultValue: "Delete All",
+                              comment: "Button that confirms deleting all saved Ask AI conversations"),
+                       action: onClear)
+                    .foregroundStyle(theme.redDot)
+                Button(String(localized: "askai.history.clear.cancel", defaultValue: "Cancel",
+                              comment: "Button that keeps the saved Ask AI conversations")) {
+                    isConfirming = false
+                }
+                .foregroundStyle(theme.textTertiary)
+            } else {
+                Button(String(localized: "askai.history.clear", defaultValue: "Clear",
+                              comment: "Button in Ask AI history to delete all saved conversations")) {
+                    isConfirming = true
+                }
+                .foregroundStyle(theme.textTertiary)
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.omlxText(DesignTokens.FontSize.subheadline))
     }
 }
 

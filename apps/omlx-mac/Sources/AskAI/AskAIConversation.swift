@@ -307,6 +307,15 @@ final class AskAIConversation {
         lastActivity = Date()
     }
 
+    /// The newest turn when it ended in an error, so it can be sent again.
+    var failedTurn: Turn? {
+        turns.last.flatMap { $0.error == nil ? nil : $0 }
+    }
+
+    func dropFailedTurn() {
+        if failedTurn != nil { turns.removeLast() }
+    }
+
     func stop() {
         guard isStreaming, let index = turns.indices.last else { return }
         cancelStream()

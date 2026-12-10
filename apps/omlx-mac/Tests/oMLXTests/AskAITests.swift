@@ -1170,6 +1170,65 @@ final class AskAITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testHistoryOffSavesNothing() async throws {
+        let (_, controller) = try makeHistoryController()
+        controller.store.prefs.saveHistory = false
+        controller.conversation.begin(profile: Self.plainProfile, command: nil)
+        controller.conversation.send("q", using: ScriptedChat([[.content("a")]]))
+        try await waitUntilDone(controller.conversation)
+        XCTAssertEqual(controller.history.summaries, [])
+
+        let old = try JSONDecoder().decode(AskAIPrefs.self, from: Data("{}".utf8))
+        XCTAssertTrue(old.saveHistory)
+    }
+
+    @MainActor
+    func testClosingHistoryClearsSearch() throws {
+        let (_, controller) = try makeHistoryController()
+        controller.toggleHistory()
+        controller.historyQuery = "mlx"
+        controller.handle(.escape)
+        XCTAssertFalse(controller.showsHistory)
+        XCTAssertEqual(controller.historyQuery, "")
+    }
+
+    @MainActor
+    func testOnlyNewestFailedTurnCanBeRetried() throws {
+        let (_, controller) = try makeHistoryController()
+        let conversation = controller.conversation
+        conversation.restore(profile: Self.plainProfile, command: nil, turns: [
+            .init(question: "first", error: "boom", isStreaming: false),
+            .init(question: "second", answer: "a", isStreaming: false),
+        ])
+        XCTAssertNil(conversation.failedTurn)
+        conversation.dropFailedTurn()
+        XCTAssertEqual(conversation.turns.map(\.question), ["first", "second"])
+    }
+
+    @MainActor
+    func testRetryReplacesFailedTurnAndKeepsDraft() async throws {
+        let (_, controller) = try makeHistoryController()
+        var config = AppConfig.default
+        config.port = 1
+        let services = AppServices(config: config)
+        controller.start(services: services, openSettings: {})
+        let file = AskAIFile(filename: "notes.txt", byteCount: 5, payload: .text("notes"))
+        let failed = AskAIConversation.Turn(question: "q", files: [file], error: "boom", isStreaming: false)
+        controller.conversation.restore(profile: Self.plainProfile, command: nil, turns: [
+            .init(question: "earlier", answer: "a", isStreaming: false), failed,
+        ])
+        controller.draft = "next question"
+
+        controller.retryFailedTurn()
+        XCTAssertTrue(controller.conversation.isStreaming)
+        XCTAssertEqual(controller.conversation.turns.map(\.question), ["earlier", "q"])
+        XCTAssertEqual(controller.conversation.turns.last?.files, [file])
+        XCTAssertNotEqual(controller.conversation.turns.last?.id, failed.id)
+        XCTAssertEqual(controller.draft, "next question")
+        controller.conversation.stop()
+    }
+
     private static func makeTestImage() async -> AskAIImage? {
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,

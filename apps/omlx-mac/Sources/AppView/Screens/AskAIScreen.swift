@@ -562,6 +562,16 @@ private struct TextAdvancedSection: View {
                     RowSwitch(isOn: $store.prefs.defaultAutoCopy)
                 }
                 Row(
+                    label: String(localized: "askai.row.save_history",
+                                  defaultValue: "Save History",
+                                  comment: "Row label for the switch that saves Ask AI conversations"),
+                    sublabel: String(localized: "askai.row.save_history.sub",
+                                     defaultValue: "Keeps conversations on this Mac with their files and screenshots. Turning this off does not delete saved ones.",
+                                     comment: "Sublabel for the switch that saves Ask AI conversations")
+                ) {
+                    RowSwitch(isOn: $store.prefs.saveHistory)
+                }
+                Row(
                     label: String(localized: "askai.row.screenshot_mode",
                                   defaultValue: "Screenshot Capture",
                                   comment: "Row label for the Ask AI screenshot button mode"),

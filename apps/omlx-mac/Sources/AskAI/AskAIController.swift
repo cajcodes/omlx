@@ -57,7 +57,11 @@ final class AskAIController {
         }
     }
     var selectedSuggestion = 0
-    var showsHistory = false
+    var showsHistory = false {
+        didSet {
+            if !showsHistory { historyQuery = "" }
+        }
+    }
     var historyQuery = ""
     private(set) var currentSessionID: UUID?
     private(set) var attachments: [AskAIImage] = []
@@ -88,6 +92,8 @@ final class AskAIController {
     @ObservationIgnored private var lastClosedAt = Date.distantPast
     /// The app in front when the panel opened, for the `{app}` placeholder.
     @ObservationIgnored private var sourceApp: String?
+    /// The app the file picker took focus from, until the panel hides.
+    @ObservationIgnored private var appBehindPicker: NSRunningApplication?
     /// Pastes whose images are still being checked or encoded.
     @ObservationIgnored private var loadingAttachments = 0
     @ObservationIgnored private var submitAfterAttachments = false
@@ -199,13 +205,18 @@ final class AskAIController {
     }
 
     func hidePanel() {
+        let previousApp = appBehindPicker
         panel?.hide()
+        guard let previousApp else { return }
+        NSApp.yieldActivation(to: previousApp)
+        previousApp.activate()
     }
 
     /// Called by the panel controller on every hide, whatever the cause.
     func panelDidHide() {
         guard !isPresentingExternalUI else { return }
         showsHistory = false
+        appBehindPicker = nil
         lastClosedAt = Date()
     }
 
@@ -223,6 +234,7 @@ final class AskAIController {
     }
 
     func openSettings() {
+        appBehindPicker = nil
         hidePanel()
         openSettingsAction?()
     }
@@ -320,7 +332,8 @@ final class AskAIController {
     }
 
     func saveCurrentConversation() {
-        guard !conversation.turns.isEmpty, let profile = conversation.profile else { return }
+        guard store.prefs.saveHistory, !conversation.turns.isEmpty,
+              let profile = conversation.profile else { return }
         let id = currentSessionID ?? UUID()
         let createdAt = currentSessionCreatedAt ?? Date()
         currentSessionID = id
@@ -427,7 +440,6 @@ final class AskAIController {
             showsHistory = false
         case .copyLastAnswer: copyLastAnswer()
         case .captureScreenshot: captureScreenshot()
-        case .toggleHistory: toggleHistory()
         case .escape: escape()
         case .suggestionUp: moveSuggestion(by: -1)
         case .suggestionDown: moveSuggestion(by: 1)
@@ -442,6 +454,7 @@ final class AskAIController {
         let text: String
         let startsConversation: Bool
         let explicitEnableThinking: Bool
+        var isRetry = false
     }
 
     func submit() {
@@ -455,8 +468,23 @@ final class AskAIController {
         dropModelTypesIfServerChanged()
         let images = attachments
         let files = fileAttachments
-        let submittedDraft = draft
         guard let pending = resolveSend(hasImages: !images.isEmpty || !files.isEmpty) else { return }
+        send(pending, images: images, files: files)
+    }
+
+    /// Sends the question of a failed answer again with its attachments and
+    /// the current model and settings.
+    func retryFailedTurn() {
+        guard !conversation.isStreaming, !isSubmitting, let turn = conversation.failedTurn else { return }
+        notice = nil
+        dropModelTypesIfServerChanged()
+        guard var pending = resolvePlainSend(turn.question) else { return }
+        pending.isRetry = true
+        send(pending, images: turn.images, files: turn.files)
+    }
+
+    private func send(_ pending: PendingSend, images: [AskAIImage], files: [AskAIFile]) {
+        let submittedDraft = draft
         let documentCount = files.count { !$0.isText }
             + (pending.startsConversation ? 0 : conversation.resentDocumentCount)
         guard documentCount <= AskAIFile.maxCount else {
@@ -515,21 +543,24 @@ final class AskAIController {
                                explicitEnableThinking: explicitThinking)
         case .plain(let text):
             guard !text.isEmpty || hasImages else { return nil }
-            let startsConversation = conversation.profile == nil
-            let base = if let profile = conversation.profile {
-                currentBaseProfile(command: conversation.command, fallback: profile)
-            } else {
-                store.prefs.defaultProfile
-            }
-            let (profile, explicitThinking) = applySessionOverrides(to: base)
-            guard !profile.model.isEmpty else {
-                notice = Self.noDefaultModelNotice
-                return nil
-            }
-            return PendingSend(profile: profile, command: conversation.profile == nil ? nil : conversation.command,
-                               text: text, startsConversation: startsConversation,
-                               explicitEnableThinking: explicitThinking)
+            return resolvePlainSend(text)
         }
+    }
+
+    private func resolvePlainSend(_ text: String) -> PendingSend? {
+        let base = if let profile = conversation.profile {
+            currentBaseProfile(command: conversation.command, fallback: profile)
+        } else {
+            store.prefs.defaultProfile
+        }
+        let (profile, explicitThinking) = applySessionOverrides(to: base)
+        guard !profile.model.isEmpty else {
+            notice = Self.noDefaultModelNotice
+            return nil
+        }
+        return PendingSend(profile: profile, command: conversation.command, text: text,
+                           startsConversation: conversation.profile == nil,
+                           explicitEnableThinking: explicitThinking)
     }
 
     /// Latest settings for the conversation's preset, or the default profile
@@ -605,6 +636,7 @@ final class AskAIController {
         let tools = AskAITool.tools(for: pending.profile.tools,
                                     vision: modelInfo[pending.profile.model]?.modelType == "vlm")
         let runner = tools.isEmpty ? nil : AskAIToolRunner(endpoint: endpoint)
+        if pending.isRetry { conversation.dropFailedTurn() }
         // A reset during the image check leaves nothing to follow up on.
         // Keep the input so the user can send again.
         guard conversation.send(pending.text, images: images, files: files,
@@ -614,7 +646,7 @@ final class AskAIController {
                                 using: ChatCompletionClient(url: url, apiKey: endpoint.apiKey),
                                 runner: runner)
         else { return }
-        if draft == submittedDraft { draft = "" }
+        if !pending.isRetry, draft == submittedDraft { draft = "" }
         attachments.removeAll { images.contains($0) }
         fileAttachments.removeAll { files.contains($0) }
     }
@@ -749,6 +781,7 @@ final class AskAIController {
             comment: "Confirm button in the Ask AI file attachment dialog"
         )
         openPanel.level = .floating
+        if let front = NSWorkspace.shared.frontmostApplication, front != .current { appBehindPicker = front }
         NSApp.activate(ignoringOtherApps: true)
         let response = await openPanel.begin()
         let urls = response == .OK ? openPanel.urls : []

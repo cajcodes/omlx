@@ -266,6 +266,7 @@ struct AskAIPrefs: Codable, Equatable, Sendable {
     /// sends either way.
     var sendOnEnter = false
     var screenshotMode = AskAIScreenshotMode.selection
+    var saveHistory = true
     var serverMode = AskAIServerMode.thisMac
     /// What the user typed for the other server: `host`, `host:port`, or
     /// `http(s)://host[:port]`. Its API key lives in the Keychain, not here.
@@ -295,6 +296,7 @@ struct AskAIPrefs: Codable, Equatable, Sendable {
         talk = c.lenient(TalkPrefs.self, .talk) ?? fallback.talk
         sendOnEnter = c.lenient(Bool.self, .sendOnEnter) ?? fallback.sendOnEnter
         screenshotMode = c.lenient(AskAIScreenshotMode.self, .screenshotMode) ?? fallback.screenshotMode
+        saveHistory = c.lenient(Bool.self, .saveHistory) ?? fallback.saveHistory
         serverMode = c.lenient(AskAIServerMode.self, .serverMode) ?? fallback.serverMode
         remoteAddress = c.lenient(String.self, .remoteAddress) ?? fallback.remoteAddress
         promptDefaultsApplied = c.lenient(Bool.self, .promptDefaultsApplied) ?? false

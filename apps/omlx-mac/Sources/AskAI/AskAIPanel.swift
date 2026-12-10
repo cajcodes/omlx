@@ -37,6 +37,22 @@ private final class AskAIPanel: NSPanel {
     override func cancelOperation(_ sender: Any?) {
         onCancel?()
     }
+
+    /// The panel is often key while oMLX is not the active app, so the Edit
+    /// menu may not see these. Route them to whatever text has focus.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if super.performKeyEquivalent(with: event) { return true }
+        guard event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command else { return false }
+        let action: Selector
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "c": action = #selector(NSText.copy(_:))
+        case "v": action = #selector(NSText.paste(_:))
+        case "x": action = #selector(NSText.cut(_:))
+        case "a": action = #selector(NSText.selectAll(_:))
+        default: return false
+        }
+        return NSApp.sendAction(action, to: nil, from: nil)
+    }
 }
 
 /// Takes image drops anywhere on the panel. The prompt field handles drops
