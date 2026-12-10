@@ -6,6 +6,15 @@
 import Foundation
 import Observation
 
+struct AskAIHistoryFile: Codable, Equatable, Sendable {
+    var id: UUID
+    var filename: String
+    var mimeType: String?
+    var isText: Bool
+    var byteCount: Int
+    var storageFile: String
+}
+
 struct AskAIHistoryTurn: Codable, Equatable, Sendable {
     var id: UUID
     var question: String
@@ -16,6 +25,7 @@ struct AskAIHistoryTurn: Codable, Equatable, Sendable {
     var error: String?
     var usage: ChatStreamUsage?
     var imageFiles: [String]
+    var files: [AskAIHistoryFile]?
 }
 
 struct AskAIHistorySession: Codable, Equatable, Identifiable, Sendable {
@@ -72,7 +82,9 @@ final class AskAIHistoryStore {
 
         var historyTurns: [AskAIHistoryTurn] = []
         var keptImageFiles: Set<String> = []
+        var keptAttachmentFiles: Set<String> = []
         let imagesDir = imagesDirectory(for: id)
+        let filesDir = filesDirectory(for: id)
 
         for turn in turns {
             var filenames: [String] = []
@@ -88,6 +100,26 @@ final class AskAIHistoryStore {
                     keptImageFiles.insert(name)
                 }
             }
+            var savedFiles: [AskAIHistoryFile] = []
+            if !turn.files.isEmpty {
+                try? fm.createDirectory(at: filesDir, withIntermediateDirectories: true)
+                for file in turn.files {
+                    let storageName = "\(file.id.uuidString).dat"
+                    let fileURL = filesDir.appendingPathComponent(storageName)
+                    if !fm.fileExists(atPath: fileURL.path) {
+                        try? file.rawStorageData.write(to: fileURL, options: [.atomic])
+                    }
+                    savedFiles.append(AskAIHistoryFile(
+                        id: file.id,
+                        filename: file.filename,
+                        mimeType: file.mimeType,
+                        isText: file.isText,
+                        byteCount: file.byteCount,
+                        storageFile: storageName
+                    ))
+                    keptAttachmentFiles.insert(storageName)
+                }
+            }
             historyTurns.append(AskAIHistoryTurn(
                 id: turn.id,
                 question: turn.question,
@@ -97,12 +129,16 @@ final class AskAIHistoryStore {
                 wasStopped: turn.wasStopped,
                 error: turn.error,
                 usage: turn.usage,
-                imageFiles: filenames
+                imageFiles: filenames,
+                files: savedFiles.isEmpty ? nil : savedFiles
             ))
         }
 
         if keptImageFiles.isEmpty {
             try? fm.removeItem(at: imagesDir)
+        }
+        if keptAttachmentFiles.isEmpty {
+            try? fm.removeItem(at: filesDir)
         }
 
         let resolvedTitle = Self.resolvedTitle(explicit: title, turns: turns)
@@ -128,30 +164,57 @@ final class AskAIHistoryStore {
         writeIndex()
     }
 
-    func loadSession(id: UUID) async -> (session: AskAIHistorySession, imagesByTurn: [UUID: [AskAIImage]])? {
+    func loadSession(id: UUID) async -> (
+        session: AskAIHistorySession,
+        imagesByTurn: [UUID: [AskAIImage]],
+        filesByTurn: [UUID: [AskAIFile]]
+    )? {
         let url = sessionURL(for: id)
         guard let data = try? Data(contentsOf: url),
               let session = try? Self.makeDecoder().decode(AskAIHistorySession.self, from: data)
         else { return nil }
 
         let imagesDir = imagesDirectory(for: id)
+        let filesDir = filesDirectory(for: id)
         var imagesByTurn: [UUID: [AskAIImage]] = [:]
-        for turn in session.turns where !turn.imageFiles.isEmpty {
-            var loaded: [AskAIImage] = []
-            for filename in turn.imageFiles {
-                let fileURL = imagesDir.appendingPathComponent(filename)
-                guard let jpegData = try? Data(contentsOf: fileURL) else { continue }
-                let stem = URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
-                let imageID = UUID(uuidString: stem) ?? UUID()
-                if let image = await AskAIImage.load(jpegData: jpegData, id: imageID) {
-                    loaded.append(image)
+        var filesByTurn: [UUID: [AskAIFile]] = [:]
+        for turn in session.turns {
+            if !turn.imageFiles.isEmpty {
+                var loaded: [AskAIImage] = []
+                for filename in turn.imageFiles {
+                    let fileURL = imagesDir.appendingPathComponent(filename)
+                    guard let jpegData = try? Data(contentsOf: fileURL) else { continue }
+                    let stem = URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
+                    let imageID = UUID(uuidString: stem) ?? UUID()
+                    if let image = await AskAIImage.load(jpegData: jpegData, id: imageID) {
+                        loaded.append(image)
+                    }
+                }
+                if !loaded.isEmpty {
+                    imagesByTurn[turn.id] = loaded
                 }
             }
-            if !loaded.isEmpty {
-                imagesByTurn[turn.id] = loaded
+            if let savedFiles = turn.files, !savedFiles.isEmpty {
+                var loadedFiles: [AskAIFile] = []
+                for item in savedFiles {
+                    let fileURL = filesDir.appendingPathComponent(item.storageFile)
+                    guard let raw = try? Data(contentsOf: fileURL),
+                          let restored = AskAIFile.loadStored(
+                              id: item.id,
+                              filename: item.filename,
+                              mimeType: item.mimeType,
+                              isText: item.isText,
+                              data: raw
+                          )
+                    else { continue }
+                    loadedFiles.append(restored)
+                }
+                if !loadedFiles.isEmpty {
+                    filesByTurn[turn.id] = loadedFiles
+                }
             }
         }
-        return (session, imagesByTurn)
+        return (session, imagesByTurn, filesByTurn)
     }
 
     func rename(id: UUID, title: String) {
@@ -172,6 +235,7 @@ final class AskAIHistoryStore {
         let fm = FileManager.default
         try? fm.removeItem(at: sessionURL(for: id))
         try? fm.removeItem(at: imagesDirectory(for: id))
+        try? fm.removeItem(at: filesDirectory(for: id))
         summaries.removeAll { $0.id == id }
         writeIndex()
     }
@@ -181,6 +245,7 @@ final class AskAIHistoryStore {
         for summary in summaries {
             try? fm.removeItem(at: sessionURL(for: summary.id))
             try? fm.removeItem(at: imagesDirectory(for: summary.id))
+            try? fm.removeItem(at: filesDirectory(for: summary.id))
         }
         summaries = []
         try? fm.removeItem(at: indexURL)
@@ -198,6 +263,10 @@ final class AskAIHistoryStore {
 
     private func imagesDirectory(for id: UUID) -> URL {
         directory.appendingPathComponent("\(id.uuidString)-images", isDirectory: true)
+    }
+
+    private func filesDirectory(for id: UUID) -> URL {
+        directory.appendingPathComponent("\(id.uuidString)-files", isDirectory: true)
     }
 
     @discardableResult
@@ -225,6 +294,7 @@ final class AskAIHistoryStore {
         for summary in dropped {
             try? fm.removeItem(at: sessionURL(for: summary.id))
             try? fm.removeItem(at: imagesDirectory(for: summary.id))
+            try? fm.removeItem(at: filesDirectory(for: summary.id))
         }
         summaries = Array(summaries.prefix(Self.maxSessions))
     }
@@ -258,6 +328,11 @@ final class AskAIHistoryStore {
         for turn in turns {
             let candidate = compactLine(turn.question, limit: 80)
             if !candidate.isEmpty { return candidate }
+        }
+        for turn in turns {
+            if let name = turn.files.first?.filename, !name.isEmpty {
+                return compactLine(name, limit: 80)
+            }
         }
         for turn in turns {
             let candidate = compactLine(turn.reply, limit: 80)

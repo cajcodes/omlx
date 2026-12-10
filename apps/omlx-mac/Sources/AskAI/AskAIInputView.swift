@@ -233,7 +233,7 @@ private final class AskAITextView: NSTextView {
     }
 
     private func carriesImages(_ sender: NSDraggingInfo) -> Bool {
-        !AskAIImage.sources(on: sender.draggingPasteboard).isEmpty
+        AskAIFile.canAttach(pasteboard: sender.draggingPasteboard)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

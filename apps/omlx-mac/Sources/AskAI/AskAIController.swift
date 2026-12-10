@@ -58,6 +58,7 @@ final class AskAIController {
     var historyQuery = ""
     private(set) var currentSessionID: UUID?
     private(set) var attachments: [AskAIImage] = []
+    private(set) var fileAttachments: [AskAIFile] = []
     private(set) var notice: Notice?
     private(set) var hotKeyError: String?
     private(set) var showsCopied = false
@@ -88,7 +89,7 @@ final class AskAIController {
     /// Pastes whose images are still being checked or encoded.
     @ObservationIgnored private var loadingAttachments = 0
     @ObservationIgnored private var submitAfterAttachments = false
-    @ObservationIgnored private var isCapturingScreenshot = false
+    @ObservationIgnored private var isPresentingExternalUI = false
     @ObservationIgnored private var currentSessionCreatedAt: Date?
     @ObservationIgnored private var currentSessionTitle: String?
     private var suggestionsDismissed = false
@@ -201,7 +202,7 @@ final class AskAIController {
 
     /// Called by the panel controller on every hide, whatever the cause.
     func panelDidHide() {
-        guard !isCapturingScreenshot else { return }
+        guard !isPresentingExternalUI else { return }
         showsHistory = false
         lastClosedAt = Date()
     }
@@ -357,6 +358,7 @@ final class AskAIController {
                 id: saved.id,
                 question: saved.question,
                 images: loaded.imagesByTurn[saved.id] ?? [],
+                files: loaded.filesByTurn[saved.id] ?? [],
                 answer: saved.answer,
                 reasoning: saved.reasoning,
                 error: saved.error,
@@ -427,14 +429,15 @@ final class AskAIController {
         notice = nil
         dropModelTypesIfServerChanged()
         let images = attachments
+        let files = fileAttachments
         let submittedDraft = draft
-        guard let pending = resolveSend(hasImages: !images.isEmpty) else { return }
+        guard let pending = resolveSend(hasImages: !images.isEmpty || !files.isEmpty) else { return }
         let model = pending.profile.model
         // Screen capture is offered only to models known to read images.
         let needsModelType = pending.profile.tools.enabled && pending.profile.tools.screenCapture
             && modelTypes[model] == nil
         guard !images.isEmpty || needsModelType else {
-            start(pending, images: [], submittedDraft: submittedDraft)
+            start(pending, images: [], files: files, submittedDraft: submittedDraft)
             return
         }
         isSubmitting = true
@@ -449,7 +452,7 @@ final class AskAIController {
             if modelTypes[model] == nil {
                 await refreshModelTypes()
             }
-            start(pending, images: images, submittedDraft: submittedDraft)
+            start(pending, images: images, files: files, submittedDraft: submittedDraft)
         }
     }
 
@@ -547,7 +550,8 @@ final class AskAIController {
         modelTypesSource = current
     }
 
-    private func start(_ pending: PendingSend, images: [AskAIImage], submittedDraft: String) {
+    private func start(_ pending: PendingSend, images: [AskAIImage], files: [AskAIFile],
+                       submittedDraft: String) {
         guard let endpoint = currentEndpoint(),
               let url = endpoint.httpURL(path: "/v1/chat/completions")
         else {
@@ -574,7 +578,7 @@ final class AskAIController {
         let runner = tools.isEmpty ? nil : AskAIToolRunner(endpoint: endpoint)
         // A reset during the image check leaves nothing to follow up on.
         // Keep the input so the user can send again.
-        guard conversation.send(pending.text, images: images,
+        guard conversation.send(pending.text, images: images, files: files,
                                 explicitEnableThinking: pending.explicitEnableThinking,
                                 gpuPowerLimitW: store.prefs.requestGPUPowerLimit,
                                 tools: tools,
@@ -583,6 +587,7 @@ final class AskAIController {
         else { return }
         if draft == submittedDraft { draft = "" }
         attachments.removeAll { images.contains($0) }
+        fileAttachments.removeAll { files.contains($0) }
     }
 
     /// Nil for a vision model, otherwise the notice that explains why images
@@ -662,6 +667,14 @@ final class AskAIController {
         ))
     }
 
+    private static var tooManyFilesNotice: Notice {
+        Notice(text: String(
+            localized: "askai.notice.too_many_files",
+            defaultValue: "You can attach up to \(AskAIFile.maxCount) files.",
+            comment: "Shown when more files are attached than the Ask AI limit"
+        ))
+    }
+
     private static var screenCapturePermissionNotice: Notice {
         Notice(
             text: String(
@@ -675,6 +688,97 @@ final class AskAIController {
 
     // MARK: - Attachments
 
+    func pickFiles() {
+        guard !conversation.isStreaming, !isPresentingExternalUI else { return }
+        Task { await runFilePicker() }
+    }
+
+    private func runFilePicker() async {
+        guard !conversation.isStreaming, !isPresentingExternalUI else { return }
+        isPresentingExternalUI = true
+        defer { isPresentingExternalUI = false }
+
+        let wasVisible = isPanelVisible
+        let openPanel = NSOpenPanel()
+        openPanel.canChooseFiles = true
+        openPanel.canChooseDirectories = false
+        openPanel.allowsMultipleSelection = true
+        openPanel.allowedContentTypes = AskAIFile.openPanelContentTypes
+        openPanel.prompt = String(
+            localized: "askai.attach.open_button",
+            defaultValue: "Attach",
+            comment: "Confirm button in the Ask AI file attachment dialog"
+        )
+        openPanel.level = .floating
+        NSApp.activate(ignoringOtherApps: true)
+        let response = await openPanel.begin()
+        let urls = response == .OK ? openPanel.urls : []
+
+        if wasVisible {
+            panel?.show(animated: false)
+            inputFocus.focus()
+        }
+        guard !urls.isEmpty else { return }
+        await attachURLs(urls)
+    }
+
+    func attachURLs(_ urls: [URL]) async {
+        guard !urls.isEmpty else { return }
+        notice = nil
+        var imageURLs: [URL] = []
+        var otherURLs: [URL] = []
+        for url in urls {
+            if AskAIFile.isImageURL(url) {
+                imageURLs.append(url)
+            } else {
+                otherURLs.append(url)
+            }
+        }
+        loadingAttachments += 1
+        defer { finishAttachmentLoad() }
+
+        for url in otherURLs {
+            guard fileAttachments.count < AskAIFile.maxCount else {
+                notice = Self.tooManyFilesNotice
+                break
+            }
+            switch await AskAIFile.load(from: url) {
+            case .loaded(let file):
+                fileAttachments.append(file)
+            case let .tooLarge(filename, limitMB):
+                notice = Notice(text: String(
+                    localized: "askai.notice.file_too_large",
+                    defaultValue: "\(filename) exceeds the \(limitMB) MB limit.",
+                    comment: "Shown when an attached file exceeds the Ask AI size limit"
+                ))
+            case .unsupported(let filename):
+                notice = Notice(text: String(
+                    localized: "askai.notice.file_unsupported",
+                    defaultValue: "\(filename) isn't a supported attachment type.",
+                    comment: "Shown when an attached file has an unsupported format"
+                ))
+            case .unreadable(let filename):
+                notice = Notice(text: String(
+                    localized: "askai.notice.file_unreadable",
+                    defaultValue: "Couldn't read \(filename).",
+                    comment: "Shown when an attached file cannot be read or decoded as text"
+                ))
+            }
+        }
+
+        guard !imageURLs.isEmpty else { return }
+        guard let model = imageTargetModel() else { return }
+        if let refusal = await imageRefusal(model: model) {
+            notice = refusal
+            submitAfterAttachments = false
+            return
+        }
+        for url in imageURLs {
+            guard let image = await AskAIImage.make(from: .file(url)) else { continue }
+            guard appendAttachment(image) else { break }
+        }
+    }
+
     func captureScreenshot() {
         Task { await runScreenshotCapture() }
     }
@@ -684,15 +788,15 @@ final class AskAIController {
         fullScreenCapture: () async throws -> AskAIImage = { try await ScreenCapture.capture() },
         screenAccessGranted: () -> Bool = { ScreenCaptureAccess.isGranted }
     ) async {
-        guard !conversation.isStreaming, !isCapturingScreenshot else { return }
+        guard !conversation.isStreaming, !isPresentingExternalUI else { return }
         notice = nil
         guard attachments.count < AskAIImage.maxCount else {
             notice = Self.tooManyImagesNotice
             return
         }
         guard let model = imageTargetModel() else { return }
-        isCapturingScreenshot = true
-        defer { isCapturingScreenshot = false }
+        isPresentingExternalUI = true
+        defer { isPresentingExternalUI = false }
         if let refusal = await imageRefusal(model: model) {
             notice = refusal
             return
@@ -732,30 +836,15 @@ final class AskAIController {
         }
     }
 
-    func attachFromClipboard(pasteboard: NSPasteboard = .general) {
-        guard !conversation.isStreaming else { return }
-        if attachImages(from: pasteboard) { return }
-        if let text = pasteboard.string(forType: .string), !text.isEmpty {
-            if draft.isEmpty || draft.last?.isWhitespace == true {
-                draft += text
-            } else {
-                draft += "\n" + text
-            }
-            notice = nil
-            inputFocus.focus()
-            return
-        }
-        notice = Notice(text: String(
-            localized: "askai.notice.clipboard_empty",
-            defaultValue: "Nothing on the clipboard to attach.",
-            comment: "Shown when attaching from the clipboard finds no image or text"
-        ))
-    }
-
-    /// Handles a paste that carries images. Returns false to let the text
-    /// view paste normally. Images attach only when the model the next send
-    /// targets is a vision model.
+    /// Handles a paste or drop carrying images or supported files. Returns false
+    /// to let the text view paste normally.
     func attachImages(from pasteboard: NSPasteboard) -> Bool {
+        let urls = AskAIFile.fileURLs(on: pasteboard)
+        if !urls.images.isEmpty || !urls.files.isEmpty {
+            let combined = urls.images + urls.files
+            Task { await attachURLs(combined) }
+            return true
+        }
         let sources = AskAIImage.sources(on: pasteboard)
         guard !sources.isEmpty else { return false }
         notice = nil
@@ -784,6 +873,10 @@ final class AskAIController {
         }
         attachments.append(image)
         return true
+    }
+
+    func removeFileAttachment(_ id: UUID) {
+        fileAttachments.removeAll { $0.id == id }
     }
 
     /// Model the next send would go to. Nil after setting the notice that

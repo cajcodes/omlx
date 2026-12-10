@@ -13,6 +13,7 @@ final class AskAIConversation {
         let id: UUID
         let question: String
         var images: [AskAIImage] = []
+        var files: [AskAIFile] = []
         /// Everything the model wrote, across tool rounds.
         var answer = ""
         var reasoning = ""
@@ -32,6 +33,7 @@ final class AskAIConversation {
             id: UUID = UUID(),
             question: String,
             images: [AskAIImage] = [],
+            files: [AskAIFile] = [],
             answer: String = "",
             reasoning: String = "",
             error: String? = nil,
@@ -45,6 +47,7 @@ final class AskAIConversation {
             self.id = id
             self.question = question
             self.images = images
+            self.files = files
             self.answer = answer
             self.reasoning = reasoning
             self.error = error
@@ -136,9 +139,10 @@ final class AskAIConversation {
     }
 
     /// Prior answered turns plus the new question, after the system prompt.
-    /// Earlier images are resent so follow-up questions can refer to them.
+    /// Earlier images and files are resent so follow-up questions can refer to them.
     static func messages(
-        profile: AskAIProfile, history: [Turn], question: String, images: [AskAIImage] = []
+        profile: AskAIProfile, history: [Turn], question: String,
+        images: [AskAIImage] = [], files: [AskAIFile] = []
     ) -> [ChatMessage] {
         var out: [ChatMessage] = []
         let system = profile.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -147,24 +151,28 @@ final class AskAIConversation {
         }
         for turn in history where turn.error == nil && !turn.reply.isEmpty {
             out.append(ChatMessage(role: .user, content: turn.question,
-                                   imageURLs: turn.images.map(\.dataURL)))
+                                   imageURLs: turn.images.map(\.dataURL),
+                                   files: turn.files.map(\.chatFilePart)))
             out += turn.exchanges
             out.append(ChatMessage(role: .assistant, content: turn.reply))
         }
-        out.append(ChatMessage(role: .user, content: question, imageURLs: images.map(\.dataURL)))
+        out.append(ChatMessage(role: .user, content: question,
+                               imageURLs: images.map(\.dataURL),
+                               files: files.map(\.chatFilePart)))
         return out
     }
 
     /// Returns false when there is no profile or an answer is still streaming.
     /// Tools are offered only with a runner to run their calls.
     @discardableResult
-    func send(_ question: String, images: [AskAIImage] = [],
+    func send(_ question: String, images: [AskAIImage] = [], files: [AskAIFile] = [],
               explicitEnableThinking: Bool = false, gpuPowerLimitW: Int? = nil,
               tools: [ChatTool] = [], using client: some ChatStreaming,
               runner: (any AskAIToolRunning)? = nil) -> Bool {
         guard let profile, !isStreaming else { return false }
-        let base = Self.messages(profile: profile, history: turns, question: question, images: images)
-        let turn = Turn(question: question, images: images)
+        let base = Self.messages(profile: profile, history: turns, question: question,
+                                 images: images, files: files)
+        let turn = Turn(question: question, images: images, files: files)
         turns.append(turn)
         autoCopiedTurnID = nil
         lastActivity = Date()

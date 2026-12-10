@@ -4,12 +4,19 @@
 
 import Foundation
 
+enum ChatFilePart: Equatable, Sendable {
+    case document(filename: String, dataURL: String)
+    case text(String)
+}
+
 struct ChatMessage: Equatable, Sendable {
     enum Role: String, Sendable { case system, user, assistant, tool }
     let role: Role
     let content: String
     /// `data:` image URLs, sent as image parts before the text.
     var imageURLs: [String] = []
+    /// Attached documents (`file` parts) and plain-text/code files.
+    var files: [ChatFilePart] = []
     /// Calls made by an assistant message, whose content may be empty.
     var toolCalls: [ChatToolCall] = []
     /// The call a tool message answers.
@@ -86,11 +93,13 @@ enum ChatStreamError: LocalizedError, Equatable {
 }
 
 struct ChatCompletionBody: Encodable {
-    /// Plain string content, or OpenAI content parts when images are attached.
+    /// Plain string content, or OpenAI content parts when images or binary
+    /// documents are attached.
     struct Message: Encodable {
         let role: String
         let content: String
         let imageURLs: [String]
+        var files: [ChatFilePart] = []
         var toolCalls: [ChatToolCall] = []
         var toolCallID: String?
 
@@ -108,9 +117,14 @@ struct ChatCompletionBody: Encodable {
 
         private struct Part: Encodable {
             struct ImageURL: Encodable { let url: String }
+            struct FilePayload: Encodable {
+                let filename: String
+                let fileData: String
+            }
             let type: String
             var text: String?
             var imageUrl: ImageURL?
+            var file: FilePayload?
         }
 
         func encode(to encoder: Encoder) throws {
@@ -122,11 +136,34 @@ struct ChatCompletionBody: Encodable {
                 }, forKey: .toolCalls)
             }
             try container.encodeIfPresent(toolCallID, forKey: .toolCallId)
-            guard !imageURLs.isEmpty else {
-                try container.encode(content, forKey: .content)
+            let hasBinaryDocument = files.contains {
+                if case .document = $0 { return true }
+                return false
+            }
+            if imageURLs.isEmpty && !hasBinaryDocument {
+                let textParts = files.compactMap { part -> String? in
+                    if case .text(let text) = part { return text }
+                    return nil
+                }
+                if textParts.isEmpty {
+                    try container.encode(content, forKey: .content)
+                } else {
+                    let combined = content.isEmpty
+                        ? textParts.joined(separator: "\n\n")
+                        : (textParts + [content]).joined(separator: "\n\n")
+                    try container.encode(combined, forKey: .content)
+                }
                 return
             }
             var parts = imageURLs.map { Part(type: "image_url", imageUrl: .init(url: $0)) }
+            for item in files {
+                switch item {
+                case let .document(filename, dataURL):
+                    parts.append(Part(type: "file", file: .init(filename: filename, fileData: dataURL)))
+                case .text(let text):
+                    parts.append(Part(type: "text", text: text))
+                }
+            }
             if !content.isEmpty {
                 parts.append(Part(type: "text", text: content))
             }
@@ -189,7 +226,7 @@ struct ChatCompletionBody: Encodable {
         self.model = model
         self.messages = messages.map {
             Message(role: $0.role.rawValue, content: $0.content, imageURLs: $0.imageURLs,
-                    toolCalls: $0.toolCalls, toolCallID: $0.toolCallID)
+                    files: $0.files, toolCalls: $0.toolCalls, toolCallID: $0.toolCallID)
         }
         if !allowThinking {
             self.chatTemplateKwargs = TemplateKwargs(enableThinking: false)

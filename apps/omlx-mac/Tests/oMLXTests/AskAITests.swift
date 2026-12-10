@@ -770,18 +770,90 @@ final class AskAITests: XCTestCase {
         XCTAssertEqual(captureCount, 0)
         XCTAssertEqual(controller.attachments.count, AskAIImage.maxCount)
         XCTAssertNotNil(controller.notice)
+    }
 
-        // Clipboard helper inserts text into draft and reports an empty pasteboard.
-        let pasteboard = NSPasteboard.withUniqueName()
-        defer { pasteboard.releaseGlobally() }
-        pasteboard.clearContents()
-        controller.attachFromClipboard(pasteboard: pasteboard)
-        XCTAssertNotNil(controller.notice)
+    @MainActor
+    func testFileAttachmentsLoadEncodeAndPersistInHistory() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AskAIFileTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
 
-        pasteboard.setString("copied snippet", forType: .string)
-        controller.attachFromClipboard(pasteboard: pasteboard)
-        XCTAssertEqual(controller.draft, "copied snippet")
+        let pdfURL = dir.appendingPathComponent("report.pdf")
+        let pdfBytes = Data("%PDF-1.4 sample".utf8)
+        try pdfBytes.write(to: pdfURL)
+
+        let csvURL = dir.appendingPathComponent("metrics.csv")
+        try Data("a,b\n1,2\n".utf8).write(to: csvURL)
+
+        let swiftURL = dir.appendingPathComponent("App.swift")
+        try Data("let x = 1\n".utf8).write(to: swiftURL)
+
+        let badBinURL = dir.appendingPathComponent("corrupt.txt")
+        try Data([0x00, 0xFF, 0x01]).write(to: badBinURL)
+
+        let unsupportedURL = dir.appendingPathComponent("sheet.xlsx")
+        try Data("xlsx".utf8).write(to: unsupportedURL)
+
+        let store = AskAIStore(url: dir.appendingPathComponent("ask-ai.json"))
+        store.prefs.defaultModel = "text-only"
+        let history = AskAIHistoryStore(directory: dir.appendingPathComponent("history", isDirectory: true))
+        let controller = AskAIController(store: store, history: history)
+        controller.setAvailableModels([
+            AskAIController.ModelOption(id: "text-only", modelType: "llm"),
+        ])
+
+        // Documents, CSV, and code attach cleanly on a text-only (non-VLM) model.
+        await controller.attachURLs([pdfURL, csvURL, swiftURL])
+        XCTAssertEqual(controller.fileAttachments.map(\.filename), ["report.pdf", "metrics.csv", "App.swift"])
         XCTAssertNil(controller.notice)
+
+        // Binary data with a text extension and unsupported formats are rejected cleanly.
+        let badResult = await AskAIFile.load(from: badBinURL)
+        XCTAssertEqual(badResult, .unreadable(filename: "corrupt.txt"))
+        let unsupportedResult = await AskAIFile.load(from: unsupportedURL)
+        XCTAssertEqual(unsupportedResult, .unsupported(filename: "sheet.xlsx"))
+
+        // Plain-text/code files inline cleanly into string content when no binary docs/images are present.
+        let textOnlyMsg = ChatMessage(
+            role: .user,
+            content: "Summarize",
+            files: [controller.fileAttachments[1].chatFilePart]
+        )
+        let textOnlyBody = try JSONSerialization.jsonObject(
+            with: ChatCompletionBody(model: "text-only", messages: [textOnlyMsg], allowThinking: false).encoded()
+        ) as! [String: Any]
+        let textContent = (textOnlyBody["messages"] as! [[String: Any]])[0]["content"] as? String
+        XCTAssertEqual(textContent, "## Attached file: metrics.csv\n\na,b\n1,2\n\n\nSummarize")
+
+        // PDF encodes as OpenAI `type: "file"` part for server-side MarkItDown conversion.
+        let mixedMsg = ChatMessage(
+            role: .user,
+            content: "Check both",
+            files: [controller.fileAttachments[0].chatFilePart, controller.fileAttachments[2].chatFilePart]
+        )
+        let mixedBody = try JSONSerialization.jsonObject(
+            with: ChatCompletionBody(model: "text-only", messages: [mixedMsg], allowThinking: false).encoded()
+        ) as! [String: Any]
+        let parts = (mixedBody["messages"] as! [[String: Any]])[0]["content"] as! [[String: Any]]
+        XCTAssertEqual(parts.map { $0["type"] as? String }, ["file", "text", "text"])
+        let filePart = parts[0]["file"] as! [String: String]
+        XCTAssertEqual(filePart["filename"], "report.pdf")
+        XCTAssertEqual(filePart["file_data"], "data:application/pdf;base64,\(pdfBytes.base64EncodedString())")
+
+        // File attachments persist and reload cleanly in conversation history.
+        let profile = AskAIProfile(model: "text-only", systemPrompt: "", allowThinking: false, autoCopy: false)
+        let chat = ScriptedChat([[.content("Looks good.")]])
+        controller.conversation.begin(profile: profile, command: nil)
+        XCTAssertTrue(controller.conversation.send("Review", files: controller.fileAttachments, using: chat))
+        try await waitUntilDone(controller.conversation)
+
+        let savedID = try XCTUnwrap(controller.currentSessionID)
+        controller.handle(.newConversation)
+        await controller.openHistorySession(savedID)
+        XCTAssertEqual(controller.conversation.turns.first?.files.map(\.filename),
+                       ["report.pdf", "metrics.csv", "App.swift"])
+        XCTAssertEqual(controller.conversation.turns.first?.files.first?.rawStorageData, pdfBytes)
     }
 
     @MainActor
@@ -833,7 +905,7 @@ final class AskAITests: XCTestCase {
         XCTAssertEqual(reloadedStore.summaries.first?.title, "Square check")
 
         let loaded = await reloadedStore.loadSession(id: sessionID)
-        let (session, imagesByTurn) = try XCTUnwrap(loaded)
+        let (session, imagesByTurn, _) = try XCTUnwrap(loaded)
         XCTAssertEqual(session.model, "qwen-vlm")
         XCTAssertTrue(session.allowThinking)
         XCTAssertEqual(session.turns.first?.usage, usage)

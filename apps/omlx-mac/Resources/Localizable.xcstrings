@@ -55161,26 +55161,86 @@
         }
       }
     },
-    "askai.clipboard.help" : {
-      "comment" : "Tooltip on the Ask AI bar button that attaches image or text from the clipboard",
+    "askai.attach.help" : {
+      "comment" : "Tooltip on the Ask AI bar button that opens the file attachment picker",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Attach from Clipboard"
+            "value" : "Attach Files…"
           }
         }
       }
     },
-    "askai.notice.clipboard_empty" : {
-      "comment" : "Shown when attaching from the clipboard finds no image or text",
+    "askai.attach.open_button" : {
+      "comment" : "Confirm button in the Ask AI file attachment dialog",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nothing on the clipboard to attach."
+            "value" : "Attach"
+          }
+        }
+      }
+    },
+    "askai.attachment.remove_file" : {
+      "comment" : "Tooltip on the button that removes an attached file",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove file"
+          }
+        }
+      }
+    },
+    "askai.notice.file_too_large" : {
+      "comment" : "Shown when an attached file exceeds the Ask AI size limit",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ exceeds the %lld MB limit."
+          }
+        }
+      }
+    },
+    "askai.notice.file_unreadable" : {
+      "comment" : "Shown when an attached file cannot be read or decoded as text",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't read %@."
+          }
+        }
+      }
+    },
+    "askai.notice.file_unsupported" : {
+      "comment" : "Shown when an attached file has an unsupported format",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ isn't a supported attachment type."
+          }
+        }
+      }
+    },
+    "askai.notice.too_many_files" : {
+      "comment" : "Shown when more files are attached than the Ask AI limit",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can attach up to %lld files."
           }
         }
       }

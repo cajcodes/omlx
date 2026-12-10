@@ -45,10 +45,15 @@ struct AskAIPanelView: View {
         let suggestions = controller.visibleSuggestions
         VStack(spacing: 0) {
             inputRow(suggestionsVisible: !suggestions.isEmpty)
-            if !controller.attachments.isEmpty {
-                AttachmentStrip(images: controller.attachments) { controller.removeAttachment($0) }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
+            if !controller.attachments.isEmpty || !controller.fileAttachments.isEmpty {
+                AttachmentStrip(
+                    images: controller.attachments,
+                    files: controller.fileAttachments,
+                    onRemoveImage: { controller.removeAttachment($0) },
+                    onRemoveFile: { controller.removeFileAttachment($0) }
+                )
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
             }
             if !suggestions.isEmpty {
                 separator
@@ -148,16 +153,16 @@ struct AskAIPanelView: View {
                                  comment: "Tooltip on the Ask AI bar button that captures a screenshot"))
 
                     Button {
-                        controller.attachFromClipboard()
+                        controller.pickFiles()
                     } label: {
                         Image(systemName: "paperclip")
                             .font(.system(size: 15))
                             .foregroundStyle(theme.textSecondary)
                     }
                     .buttonStyle(.plain)
-                    .help(String(localized: "askai.clipboard.help",
-                                 defaultValue: "Attach from Clipboard",
-                                 comment: "Tooltip on the Ask AI bar button that attaches image or text from the clipboard"))
+                    .help(String(localized: "askai.attach.help",
+                                 defaultValue: "Attach Files…",
+                                 comment: "Tooltip on the Ask AI bar button that opens the file attachment picker"))
 
                     if controller.store.prefs.talk.enabled {
                         Button {
@@ -540,30 +545,87 @@ struct AskAIPanelView: View {
 
 private struct AttachmentStrip: View {
     let images: [AskAIImage]
-    let onRemove: (UUID) -> Void
+    let files: [AskAIFile]
+    let onRemoveImage: (UUID) -> Void
+    let onRemoveFile: (UUID) -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            ForEach(images) { image in
-                ImageThumbnail(image: image, size: 56)
-                    .overlay(alignment: .topTrailing) {
-                        Button {
-                            onRemove(image.id)
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 14))
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(.white, Color.black.opacity(0.6))
-                        }
-                        .buttonStyle(.plain)
-                        .padding(3)
-                        .help(String(localized: "askai.attachment.remove",
-                                     defaultValue: "Remove image",
-                                     comment: "Tooltip on the button that removes a pasted image"))
+        VStack(alignment: .leading, spacing: 6) {
+            if !images.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(images) { image in
+                        ImageThumbnail(image: image, size: 56)
+                            .overlay(alignment: .topTrailing) {
+                                Button {
+                                    onRemoveImage(image.id)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.system(size: 14))
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, Color.black.opacity(0.6))
+                                }
+                                .buttonStyle(.plain)
+                                .padding(3)
+                                .help(String(localized: "askai.attachment.remove",
+                                             defaultValue: "Remove image",
+                                             comment: "Tooltip on the button that removes a pasted image"))
+                            }
                     }
+                    Spacer(minLength: 0)
+                }
             }
-            Spacer(minLength: 0)
+            if !files.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(files) { file in
+                            FileChip(file: file, onRemove: { onRemoveFile(file.id) })
+                        }
+                    }
+                }
+            }
         }
+    }
+}
+
+private struct FileChip: View {
+    let file: AskAIFile
+    var onRemove: (() -> Void)? = nil
+
+    @Environment(\.omlxTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: file.symbolName)
+                .font(.system(size: 11))
+                .foregroundStyle(theme.textSecondary)
+            Text(file.filename)
+                .font(.omlxText(DesignTokens.FontSize.subheadline))
+                .foregroundStyle(theme.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 180, alignment: .leading)
+            if let onRemove {
+                Button(action: onRemove) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.textTertiary)
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "askai.attachment.remove_file",
+                             defaultValue: "Remove file",
+                             comment: "Tooltip on the button that removes an attached file"))
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(theme.separator.opacity(0.25))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(theme.separator, lineWidth: 0.5)
+        )
     }
 }
 
@@ -640,6 +702,15 @@ private struct TurnView: View {
                 HStack(spacing: 6) {
                     ForEach(turn.images) { image in
                         ImageThumbnail(image: image, size: 40)
+                    }
+                }
+            }
+            if !turn.files.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(turn.files) { file in
+                            FileChip(file: file)
+                        }
                     }
                 }
             }

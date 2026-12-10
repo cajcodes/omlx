@@ -69,7 +69,7 @@ private final class AskAIHostingView: NSHostingView<AnyView> {
     }
 
     private func carriesImages(_ sender: NSDraggingInfo) -> Bool {
-        !AskAIImage.sources(on: sender.draggingPasteboard).isEmpty
+        AskAIFile.canAttach(pasteboard: sender.draggingPasteboard)
     }
 }
 
