@@ -601,6 +601,7 @@ private struct TextAdvancedSection: View {
             ListGroup {
                 ToolRows(tools: $store.prefs.defaultTools,
                          modelReadsImages: AskAIScreen.readsImages(store.prefs.defaultModel, in: visionModels),
+                         imageGen: $store.prefs.imageGenConfig,
                          isLast: true)
             }
             .padding(.top, 14)
@@ -612,18 +613,27 @@ private struct TextAdvancedSection: View {
 private struct ToolRows: View {
     @Binding var tools: AskAIToolPrefs
     let modelReadsImages: Bool
+    /// Nil for voice, which has no place to show an image.
+    var imageGen: Binding<AskAIImageGenConfig>?
+    /// Presets share the image model, so it is not edited there.
+    var showsImageGenPickers = true
     var isLast = false
 
     @State private var screenGranted = ScreenCaptureAccess.isGranted
+    @State private var installedImageModels = LocalImageGenerator.installedModels()
     @State private var showsScreenGuide = false
     @Environment(AppServices.self) private var services
     @Environment(\.omlxTheme) private var theme
 
     var body: some View {
         Row(label: AskAIScreenStrings.toolCalling,
-            sublabel: String(localized: "askai.tools.row.sub",
-                             defaultValue: "Lets the model search the web, read links and look at your screen when it needs to.",
-                             comment: "Sublabel for the Ask AI tool calling switch"),
+            sublabel: imageGen == nil
+                ? String(localized: "askai.tools.row.sub",
+                         defaultValue: "Lets the model search the web, read links and look at your screen when it needs to.",
+                         comment: "Sublabel for the Ask AI tool calling switch")
+                : String(localized: "askai.tools.row.sub.image_gen",
+                         defaultValue: "Lets the model search the web, read links, look at your screen and generate images when it needs to.",
+                         comment: "Sublabel for the Ask AI tool calling switch where image generation is offered"),
             isLast: isLast && !tools.enabled) {
             RowSwitch(isOn: $tools.enabled)
         }
@@ -674,6 +684,19 @@ private struct ToolRows: View {
                             .buttonStyle(.omlx(.normal, size: .small))
                         }
                     }
+                    if let imageGen {
+                        toolToggle($tools.imageGeneration,
+                                   title: String(localized: "askai.tools.image_gen",
+                                                 defaultValue: "Image Generation",
+                                                 comment: "Checkbox for the Ask AI local image generation tool"),
+                                   detail: String(localized: "askai.tools.image_gen.sub",
+                                                  defaultValue: "Generates images on this Mac with mflux. Works with any chat model that can use tools.",
+                                                  comment: "Description of the Ask AI local image generation tool"))
+                        if tools.imageGeneration {
+                            imageGenOptions(imageGen)
+                                .padding(.leading, 22)
+                        }
+                    }
                 }
                 .sheet(isPresented: $showsScreenGuide) {
                     ScreenCaptureGuideSheet()
@@ -681,8 +704,39 @@ private struct ToolRows: View {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     screenGranted = ScreenCaptureAccess.isGranted
+                    installedImageModels = LocalImageGenerator.installedModels()
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func imageGenOptions(_ config: Binding<AskAIImageGenConfig>) -> some View {
+        let model = config.wrappedValue.model
+        if showsImageGenPickers {
+            HStack(spacing: 10) {
+                Popup(selection: config.model, options: AskAIImageGenModel.allCases.map { ($0, $0.displayName) })
+                Popup(selection: config.quantize, options: AskAIImageGenConfig.supportedQuantizations.map { bits in
+                    (bits, String(localized: "askai.image_gen.quant", defaultValue: "\(bits)-bit",
+                                  comment: "Quantization option for local image generation; the argument is the number of bits"))
+                })
+            }
+        }
+        if installedImageModels.contains(model) {
+            Text(String(localized: "askai.tools.image_gen.download",
+                        defaultValue: "The first image downloads the model, about \(model.downloadGB) GB, and can take a while.",
+                        comment: "Note under the Ask AI image model picker; the argument is the download size"))
+                .font(.omlxText(DesignTokens.FontSize.callout))
+                .foregroundStyle(theme.textTertiary)
+        } else {
+            Label(String(localized: "askai.tools.image_gen.missing",
+                         defaultValue: "mflux isn't installed yet. Run `uv tool install mflux` in Terminal.",
+                         comment: "Warning when mflux CLI is not found for local image generation"),
+                  systemImage: "exclamationmark.triangle.fill")
+                .font(.omlxText(DesignTokens.FontSize.callout))
+                .foregroundStyle(theme.amberDot)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
         }
     }
 
@@ -1242,8 +1296,8 @@ private struct PresetsSection: View {
     }
 
     private func editor(isLast: Bool) -> some View {
-        PresetEditor(preset: $draft, models: models, visionModels: visionModels, error: editError,
-                     isLast: isLast) {
+        PresetEditor(preset: $draft, models: models, visionModels: visionModels,
+                     imageGen: $store.prefs.imageGenConfig, error: editError, isLast: isLast) {
             editingID = nil
             editError = nil
         } onSave: {
@@ -1335,6 +1389,7 @@ private struct PresetEditor: View {
     @Binding var preset: AskAIPreset
     let models: [String]?
     let visionModels: Set<String>?
+    let imageGen: Binding<AskAIImageGenConfig>
     let error: String?
     let isLast: Bool
     let onCancel: () -> Void
@@ -1371,7 +1426,8 @@ private struct PresetEditor: View {
             RowSwitch(isOn: $preset.autoCopy)
         }
         ToolRows(tools: $preset.tools,
-                 modelReadsImages: AskAIScreen.readsImages(preset.model, in: visionModels))
+                 modelReadsImages: AskAIScreen.readsImages(preset.model, in: visionModels),
+                 imageGen: imageGen, showsImageGenPickers: false)
         FreeRow {
             PromptField(text: $preset.systemPrompt,
                         placeholder: String(localized: "askai.prompt.preset_placeholder",

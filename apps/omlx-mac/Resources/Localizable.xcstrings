@@ -56337,6 +56337,474 @@
         }
       }
     },
+    "askai.image_gen.copy" : {
+      "comment" : "Tooltip on the button that copies a generated image",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bild kopieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy image"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copia immagine"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скопировать изображение"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝图像"
+          }
+        }
+      }
+    },
+    "askai.image_gen.model.flux2_klein" : {
+      "comment" : "Image generation model option: FLUX.2 Klein 4B",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "FLUX.2 Klein 4B (schnell)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "FLUX.2 Klein 4B (Fast)"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "FLUX.2 Klein 4B (veloce)"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "FLUX.2 Klein 4B (быстрая)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "FLUX.2 Klein 4B（快速）"
+          }
+        }
+      }
+    },
+    "askai.image_gen.model.z_image_turbo" : {
+      "comment" : "Image generation model option: Z-Image Turbo",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Z-Image Turbo"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Z-Image Turbo"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Z-Image Turbo"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Z-Image Turbo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Z-Image Turbo"
+          }
+        }
+      }
+    },
+    "askai.image_gen.open" : {
+      "comment" : "Tooltip on the button that opens a generated image in the default app",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bild öffnen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open image"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apri immagine"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открыть изображение"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开图像"
+          }
+        }
+      }
+    },
+    "askai.image_gen.quant" : {
+      "comment" : "Quantization option for local image generation; the argument is the number of bits",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld Bit"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld-bit"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld bit"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld бит"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 位"
+          }
+        }
+      }
+    },
+    "askai.image_gen.save" : {
+      "comment" : "Tooltip on the button that saves a generated image to disk",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bild sichern …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save image…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salva immagine…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранить изображение…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存储图像…"
+          }
+        }
+      }
+    },
+    "askai.tool.image.done" : {
+      "comment" : "Ask AI tool line after an image was generated; the argument is the prompt",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bild erzeugt: %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Generated image: %@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Immagine generata: %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Изображение создано: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已生成图像：%@"
+          }
+        }
+      }
+    },
+    "askai.tool.image.failed" : {
+      "comment" : "Ask AI tool line after image generation failed; the argument is the prompt",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bild konnte nicht erzeugt werden: %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image generation failed: %@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Generazione immagine non riuscita: %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось создать изображение: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图像生成失败：%@"
+          }
+        }
+      }
+    },
+    "askai.tool.image.running" : {
+      "comment" : "Ask AI tool line while an image is being generated; the argument is the prompt",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bild wird erzeugt: %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Generating image: %@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Generazione immagine: %@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Создание изображения: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在生成图像：%@"
+          }
+        }
+      }
+    },
+    "askai.tools.image_gen" : {
+      "comment" : "Checkbox for the Ask AI local image generation tool",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bilderzeugung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image Generation"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Generazione immagini"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Создание изображений"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图像生成"
+          }
+        }
+      }
+    },
+    "askai.tools.image_gen.download" : {
+      "comment" : "Note under the Ask AI image model picker; the argument is the download size",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim ersten Bild wird das Modell geladen, etwa %lld GB. Das kann eine Weile dauern."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The first image downloads the model, about %lld GB, and can take a while."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La prima immagine scarica il modello, circa %lld GB, e può richiedere tempo."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "При создании первого изображения загружается модель, около %lld ГБ. Это может занять время."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "生成第一张图像时会下载模型，约 %lld GB，可能需要一些时间。"
+          }
+        }
+      }
+    },
+    "askai.tools.image_gen.missing" : {
+      "comment" : "Warning when mflux CLI is not found for local image generation",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "mflux ist noch nicht installiert. Führe `uv tool install mflux` im Terminal aus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "mflux isn't installed yet. Run `uv tool install mflux` in Terminal."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "mflux non è ancora installato. Esegui `uv tool install mflux` nel Terminale."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "mflux ещё не установлен. Выполните `uv tool install mflux` в Терминале."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未安装 mflux。请在终端中运行 `uv tool install mflux`。"
+          }
+        }
+      }
+    },
+    "askai.tools.image_gen.sub" : {
+      "comment" : "Description of the Ask AI local image generation tool",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erzeugt Bilder auf diesem Mac mit mflux. Funktioniert mit jedem Chatmodell, das Werkzeuge nutzen kann."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Generates images on this Mac with mflux. Works with any chat model that can use tools."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Genera immagini su questo Mac con mflux. Funziona con qualsiasi modello di chat che può usare strumenti."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Создаёт изображения на этом Mac с помощью mflux. Работает с любой чат-моделью, которая умеет вызывать инструменты."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在这台 Mac 上使用 mflux 生成图像。适用于任何支持工具调用的聊天模型。"
+          }
+        }
+      }
+    },
     "askai.turn.retry" : {
       "comment" : "Button next to a failed Ask AI answer that sends the question again",
       "extractionState" : "manual",
@@ -60893,6 +61361,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "让模型在需要时搜索网络、读取链接并查看你的屏幕。"
+          }
+        }
+      }
+    },
+    "askai.tools.row.sub.image_gen" : {
+      "comment" : "Sublabel for the Ask AI tool calling switch where image generation is offered",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erlaubt dem Modell, im Web zu suchen, Links zu lesen und bei Bedarf den Bildschirm anzusehen und Bilder zu erzeugen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lets the model search the web, read links, look at your screen and generate images when it needs to."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permette al modello di cercare sul web, leggere i link, guardare lo schermo e generare immagini quando serve."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Модель сможет при необходимости искать в интернете, читать ссылки, смотреть на ваш экран и создавать изображения."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "让模型在需要时搜索网络、读取链接、查看你的屏幕并生成图像。"
           }
         }
       }

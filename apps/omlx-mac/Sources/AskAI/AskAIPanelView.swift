@@ -234,8 +234,14 @@ struct AskAIPanelView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 ForEach(conversation.turns) { turn in
-                    TurnView(turn: turn, autoCopied: conversation.autoCopiedTurnID == turn.id,
-                             onRetry: turn.id == conversation.failedTurn?.id ? { controller.retryFailedTurn() } : nil)
+                    TurnView(
+                        turn: turn,
+                        autoCopied: conversation.autoCopiedTurnID == turn.id,
+                        onRetry: turn.id == conversation.failedTurn?.id ? { controller.retryFailedTurn() } : nil,
+                        onCopyImage: { controller.copyGeneratedImage($0) },
+                        onSaveImage: { controller.saveGeneratedImage($0) },
+                        onOpenImage: { controller.openGeneratedImage($0) }
+                    )
                 }
             }
             .padding(.horizontal, 10)
@@ -691,6 +697,9 @@ private struct TurnView: View {
     let turn: AskAIConversation.Turn
     let autoCopied: Bool
     let onRetry: (() -> Void)?
+    let onCopyImage: (AskAIImage) -> Void
+    let onSaveImage: (AskAIImage) -> Void
+    let onOpenImage: (AskAIImage) -> Void
 
     @Environment(\.omlxTheme) private var theme
 
@@ -731,6 +740,15 @@ private struct TurnView: View {
             if !turn.reasoning.isEmpty {
                 ThinkingView(text: turn.reasoning,
                              isThinking: turn.isStreaming && turn.answer.isEmpty && !toolRunning)
+            }
+
+            ForEach(turn.generatedImages) { image in
+                GeneratedImageCard(
+                    image: image,
+                    onCopy: { onCopyImage(image) },
+                    onSave: { onSaveImage(image) },
+                    onOpen: { onOpenImage(image) }
+                )
             }
 
             if !turn.answer.isEmpty {
@@ -868,9 +886,84 @@ private struct ToolActivityRow: View {
         case .search: "magnifyingglass"
         case .read: "link"
         case .screen: "camera.viewfinder"
+        case .image: "wand.and.stars"
+        }
+    }
+}
+
+private struct GeneratedImageCard: View {
+    let image: AskAIImage
+    let onCopy: () -> Void
+    let onSave: () -> Void
+    let onOpen: () -> Void
+
+    @State private var nsImage: NSImage?
+    @State private var isHovered = false
+    @Environment(\.omlxTheme) private var theme
+
+    var body: some View {
+        Group {
+            if let nsImage {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                Image(decorative: image.thumbnail, scale: 1)
+                    .resizable()
+                    .scaledToFit()
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(theme.separator, lineWidth: 0.5)
+        )
+        .overlay(alignment: .topTrailing) {
+            HStack(spacing: 4) {
+                actionButton(
+                    systemName: "doc.on.doc",
+                    help: String(localized: "askai.image_gen.copy",
+                                 defaultValue: "Copy image",
+                                 comment: "Tooltip on the button that copies a generated image"),
+                    action: onCopy
+                )
+                actionButton(
+                    systemName: "square.and.arrow.down",
+                    help: String(localized: "askai.image_gen.save",
+                                 defaultValue: "Save image…",
+                                 comment: "Tooltip on the button that saves a generated image to disk"),
+                    action: onSave
+                )
+                actionButton(
+                    systemName: "arrow.up.left.and.arrow.down.right",
+                    help: String(localized: "askai.image_gen.open",
+                                 defaultValue: "Open image",
+                                 comment: "Tooltip on the button that opens a generated image in the default app"),
+                    action: onOpen
+                )
+            }
+            .padding(6)
+            .opacity(isHovered ? 1 : 0.7)
+        }
+        .onHover { isHovered = $0 }
+        .onTapGesture(perform: onOpen)
+        .frame(maxWidth: .infinity, maxHeight: 340, alignment: .leading)
+        .task(id: image.id) {
+            nsImage = NSImage(data: image.jpegData)
         }
     }
 
+    private func actionButton(systemName: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(Color.black.opacity(0.6)))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
 }
 
 private struct ThinkingView: View {

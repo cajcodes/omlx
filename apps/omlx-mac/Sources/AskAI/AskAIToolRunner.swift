@@ -6,10 +6,10 @@ import Foundation
 
 /// One tool use, shown under the question in the panel.
 struct AskAIToolActivity: Codable, Equatable, Sendable {
-    enum Kind: String, Codable, Sendable { case search, read, screen }
+    enum Kind: String, Codable, Sendable { case search, read, screen, image }
 
     let kind: Kind
-    /// Search query or page host; empty for a screenshot.
+    /// Search query, page host, or image prompt; empty for a screenshot.
     let detail: String
     var isRunning = true
     var failed = false
@@ -46,6 +46,15 @@ extension AskAIToolActivity {
         case (.screen, false, true):
             return String(localized: "askai.tool.screen.failed", defaultValue: "Couldn't capture the screen",
                           comment: "Ask AI tool line after a screenshot failed")
+        case (.image, true, _):
+            return String(localized: "askai.tool.image.running", defaultValue: "Generating image: \(detail)",
+                          comment: "Ask AI tool line while an image is being generated; the argument is the prompt")
+        case (.image, false, false):
+            return String(localized: "askai.tool.image.done", defaultValue: "Generated image: \(detail)",
+                          comment: "Ask AI tool line after an image was generated; the argument is the prompt")
+        case (.image, false, true):
+            return String(localized: "askai.tool.image.failed", defaultValue: "Image generation failed: \(detail)",
+                          comment: "Ask AI tool line after image generation failed; the argument is the prompt")
         }
     }
 }
@@ -56,6 +65,8 @@ struct AskAIToolResult: Sendable {
     /// Tool messages carry text only, so a screenshot goes to the model in a
     /// user message after them.
     var image: AskAIImage?
+    /// Image produced for display to the user (not resent to the model).
+    var generatedImage: AskAIImage?
     var failed = false
 }
 
@@ -103,6 +114,23 @@ enum AskAITool {
             """
     )
 
+    static let generateImage = ChatTool(
+        name: "generate_image",
+        description: """
+            Generate an image locally on the user's Mac from a text prompt and display it directly \
+            in the conversation. Call this tool whenever the user asks you to draw, generate, \
+            create, illustrate, or visualize an image. Write a clear, descriptive prompt in English \
+            specifying subject, style, composition, and lighting. If the tool fails, relay its error \
+            message concisely instead of retrying blindly.
+            """,
+        arguments: [
+            .init(name: "prompt", description: "Detailed visual description of the image to generate."),
+            .init(name: "aspect_ratio",
+                  description: "Optional aspect ratio: 1:1 (default), 16:9, 9:16, 4:3, or 3:4.",
+                  required: false),
+        ]
+    )
+
     /// Screenshots need a model that reads images.
     static func tools(for prefs: AskAIToolPrefs, vision: Bool) -> [ChatTool] {
         guard prefs.enabled else { return [] }
@@ -110,6 +138,7 @@ enum AskAITool {
         if prefs.webSearch { out.append(webSearch) }
         if prefs.readLinks { out.append(fetchURL) }
         if prefs.screenCapture && vision { out.append(captureScreen) }
+        if prefs.imageGeneration { out.append(generateImage) }
         return out
     }
 
@@ -143,6 +172,8 @@ enum AskAITool {
             return AskAIToolActivity(kind: .read, detail: URL(string: url)?.host() ?? url)
         case captureScreen.name:
             return AskAIToolActivity(kind: .screen, detail: "")
+        case generateImage.name:
+            return AskAIToolActivity(kind: .image, detail: args["prompt"] ?? "")
         default:
             return nil
         }
@@ -169,6 +200,7 @@ enum AskAITool {
 struct AskAIToolRunner: AskAIToolRunning {
     let endpoint: AskAIEndpoint
     var screenshotPixels = AskAIImage.maxPixelSize
+    var imageGenConfig = AskAIImageGenConfig()
 
     // A search with full page content fetches several pages in turn.
     private static let session: URLSession = {
@@ -187,6 +219,8 @@ struct AskAIToolRunner: AskAIToolRunning {
             return await web("/v1/web/fetch", body: ["url": args["url"] ?? ""])
         case AskAITool.captureScreen.name:
             return await screen()
+        case AskAITool.generateImage.name:
+            return await generateImage(prompt: args["prompt"] ?? "", aspectRatio: args["aspect_ratio"])
         default:
             return AskAITool.failure("unknown_tool", "No tool named \(call.name) is available.")
         }
@@ -233,6 +267,28 @@ struct AskAIToolRunner: AskAIToolRunning {
             )
         } catch {
             return AskAITool.failure("capture_failed", error.localizedDescription)
+        }
+    }
+
+    private func generateImage(prompt: String, aspectRatio: String?) async -> AskAIToolResult {
+        do {
+            let image = try await LocalImageGenerator.generate(
+                prompt: prompt,
+                aspectRatio: aspectRatio,
+                config: imageGenConfig
+            )
+            return AskAIToolResult(
+                text: #"{"ok":true,"note":"The image was generated locally and displayed to the user."}"#,
+                generatedImage: image
+            )
+        } catch LocalImageGeneratorError.notInstalled(let executable) {
+            return AskAITool.failure(
+                "not_installed",
+                LocalImageGeneratorError.notInstalled(executable: executable).localizedDescription,
+                needsUserAction: true
+            )
+        } catch {
+            return AskAITool.failure("image_gen_failed", error.localizedDescription)
         }
     }
 }

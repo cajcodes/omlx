@@ -14,6 +14,8 @@ final class AskAIConversation {
         let question: String
         var images: [AskAIImage] = []
         var files: [AskAIFile] = []
+        /// Images generated locally for this turn (displayed inline, not resent to the LLM).
+        var generatedImages: [AskAIImage] = []
         /// Everything the model wrote, across tool rounds.
         var answer = ""
         var reasoning = ""
@@ -34,6 +36,7 @@ final class AskAIConversation {
             question: String,
             images: [AskAIImage] = [],
             files: [AskAIFile] = [],
+            generatedImages: [AskAIImage] = [],
             answer: String = "",
             reasoning: String = "",
             error: String? = nil,
@@ -48,6 +51,7 @@ final class AskAIConversation {
             self.question = question
             self.images = images
             self.files = files
+            self.generatedImages = generatedImages
             self.answer = answer
             self.reasoning = reasoning
             self.error = error
@@ -287,6 +291,9 @@ final class AskAIConversation {
             }
             messages.append(ChatMessage(role: .tool, content: result.text, toolCallID: call.id))
             if let image = result.image { images.append(image) }
+            if let generated = result.generatedImage {
+                turns[index].generatedImages.append(generated)
+            }
         }
         if !images.isEmpty {
             messages.append(ChatMessage(role: .user, content: "Screenshot from capture_screen.",
@@ -321,7 +328,7 @@ final class AskAIConversation {
         cancelStream()
         turns[index].isStreaming = false
         turns[index].wasStopped = true
-        Self.endActivities(&turns[index])
+        turns[index].activities.removeAll(where: \.isRunning)
         lastActivity = Date()
         onTurnFinished?()
     }
@@ -348,7 +355,7 @@ final class AskAIConversation {
         guard gen == generation, let index = turns.firstIndex(where: { $0.id == id }) else { return }
         streamTask = nil
         turns[index].isStreaming = false
-        Self.endActivities(&turns[index])
+        turns[index].activities.removeAll(where: \.isRunning)
         lastActivity = Date()
         if let error {
             turns[index].error = Self.describe(error)
@@ -363,12 +370,6 @@ final class AskAIConversation {
             }
         }
         onTurnFinished?()
-    }
-
-    private static func endActivities(_ turn: inout Turn) {
-        for i in turn.activities.indices {
-            turn.activities[i].isRunning = false
-        }
     }
 
     private static func describe(_ error: Error) -> String {

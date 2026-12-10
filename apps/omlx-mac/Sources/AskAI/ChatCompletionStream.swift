@@ -30,11 +30,12 @@ struct ChatToolCall: Codable, Equatable, Sendable {
     var arguments: String
 }
 
-/// A function the model may call; every argument is a required string.
+/// A function the model may call; every argument is a string.
 struct ChatTool: Equatable, Sendable {
     struct Argument: Equatable, Sendable {
         let name: String
         let description: String
+        var required: Bool = true
     }
 
     let name: String
@@ -204,7 +205,7 @@ struct ChatCompletionBody: Encodable {
             })
             function = Function(name: tool.name, description: tool.description,
                                 parameters: .init(properties: properties,
-                                                  required: tool.arguments.map(\.name)))
+                                                  required: tool.arguments.filter(\.required).map(\.name)))
         }
     }
 

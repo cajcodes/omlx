@@ -5,6 +5,7 @@
 import AppKit
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 @MainActor
 @Observable
@@ -92,8 +93,8 @@ final class AskAIController {
     @ObservationIgnored private var lastClosedAt = Date.distantPast
     /// The app in front when the panel opened, for the `{app}` placeholder.
     @ObservationIgnored private var sourceApp: String?
-    /// The app the file picker took focus from, until the panel hides.
-    @ObservationIgnored private var appBehindPicker: NSRunningApplication?
+    /// The app a file dialog took focus from, until the panel hides.
+    @ObservationIgnored private var appBehindDialog: NSRunningApplication?
     /// Pastes whose images are still being checked or encoded.
     @ObservationIgnored private var loadingAttachments = 0
     @ObservationIgnored private var submitAfterAttachments = false
@@ -205,7 +206,7 @@ final class AskAIController {
     }
 
     func hidePanel() {
-        let previousApp = appBehindPicker
+        let previousApp = appBehindDialog
         panel?.hide()
         guard let previousApp else { return }
         NSApp.yieldActivation(to: previousApp)
@@ -216,7 +217,7 @@ final class AskAIController {
     func panelDidHide() {
         guard !isPresentingExternalUI else { return }
         showsHistory = false
-        appBehindPicker = nil
+        appBehindDialog = nil
         lastClosedAt = Date()
     }
 
@@ -234,7 +235,7 @@ final class AskAIController {
     }
 
     func openSettings() {
-        appBehindPicker = nil
+        appBehindDialog = nil
         hidePanel()
         openSettingsAction?()
     }
@@ -386,6 +387,7 @@ final class AskAIController {
                 question: saved.question,
                 images: loaded.imagesByTurn[saved.id] ?? [],
                 files: loaded.filesByTurn[saved.id] ?? [],
+                generatedImages: loaded.generatedImagesByTurn[saved.id] ?? [],
                 answer: saved.answer,
                 reasoning: saved.reasoning,
                 error: saved.error,
@@ -635,7 +637,8 @@ final class AskAIController {
         }
         let tools = AskAITool.tools(for: pending.profile.tools,
                                     vision: modelInfo[pending.profile.model]?.modelType == "vlm")
-        let runner = tools.isEmpty ? nil : AskAIToolRunner(endpoint: endpoint)
+        let runner = tools.isEmpty ? nil : AskAIToolRunner(endpoint: endpoint,
+                                                           imageGenConfig: store.prefs.imageGenConfig)
         if pending.isRetry { conversation.dropFailedTurn() }
         // A reset during the image check leaves nothing to follow up on.
         // Keep the input so the user can send again.
@@ -765,11 +768,7 @@ final class AskAIController {
     }
 
     private func runFilePicker() async {
-        guard !conversation.isStreaming, !isPresentingExternalUI else { return }
-        isPresentingExternalUI = true
-        defer { isPresentingExternalUI = false }
-
-        let wasVisible = isPanelVisible
+        guard !conversation.isStreaming else { return }
         let openPanel = NSOpenPanel()
         openPanel.canChooseFiles = true
         openPanel.canChooseDirectories = false
@@ -780,18 +779,27 @@ final class AskAIController {
             defaultValue: "Attach",
             comment: "Confirm button in the Ask AI file attachment dialog"
         )
-        openPanel.level = .floating
-        if let front = NSWorkspace.shared.frontmostApplication, front != .current { appBehindPicker = front }
-        NSApp.activate(ignoringOtherApps: true)
-        let response = await openPanel.begin()
-        let urls = response == .OK ? openPanel.urls : []
+        guard await runFileDialog(openPanel) else { return }
+        await attachURLs(openPanel.urls)
+    }
 
+    /// Shows an open or save dialog over the panel, then brings the panel
+    /// back. Returns whether the user confirmed.
+    private func runFileDialog(_ dialog: NSSavePanel) async -> Bool {
+        guard !isPresentingExternalUI else { return false }
+        isPresentingExternalUI = true
+        defer { isPresentingExternalUI = false }
+
+        let wasVisible = isPanelVisible
+        dialog.level = .floating
+        if let front = NSWorkspace.shared.frontmostApplication, front != .current { appBehindDialog = front }
+        NSApp.activate(ignoringOtherApps: true)
+        let response = await dialog.begin()
         if wasVisible {
             panel?.show(animated: false)
             inputFocus.focus()
         }
-        guard !urls.isEmpty else { return }
-        await attachURLs(urls)
+        return response == .OK
     }
 
     func attachURLs(_ urls: [URL]) async {
@@ -1015,10 +1023,51 @@ final class AskAIController {
         inputFocus.focus()
     }
 
+    func copyGeneratedImage(_ image: AskAIImage) {
+        guard let nsImage = NSImage(data: image.jpegData) else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([nsImage])
+        flashCopied()
+    }
+
+    func openGeneratedImage(_ image: AskAIImage) {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("omlx-generated-\(image.id.uuidString).jpg")
+        do {
+            try image.jpegData.write(to: url, options: [.atomic])
+        } catch {
+            notice = Notice(text: error.localizedDescription)
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    func saveGeneratedImage(_ image: AskAIImage) {
+        guard !isPresentingExternalUI else { return }
+        Task { await runSaveGeneratedImage(image) }
+    }
+
+    private func runSaveGeneratedImage(_ image: AskAIImage) async {
+        let savePanel = NSSavePanel()
+        savePanel.allowedContentTypes = [.jpeg]
+        savePanel.nameFieldStringValue = "askai-image.jpg"
+        guard await runFileDialog(savePanel), let url = savePanel.url else { return }
+        do {
+            try image.jpegData.write(to: url, options: [.atomic])
+        } catch {
+            notice = Notice(text: error.localizedDescription)
+        }
+    }
+
     private func copyLastAnswer() {
         guard let answer = conversation.lastAnswer?.trimmingCharacters(in: .whitespacesAndNewlines),
               !answer.isEmpty else { return }
         AskAIClipboard.copy(answer)
+        flashCopied()
+    }
+
+    private func flashCopied() {
         copiedToken += 1
         let token = copiedToken
         showsCopied = true

@@ -25,6 +25,7 @@ struct AskAIHistoryTurn: Codable, Equatable, Sendable {
     var error: String?
     var usage: ChatStreamUsage?
     var imageFiles: [String]
+    var generatedImageFiles: [String]?
     var files: [AskAIHistoryFile]?
     var activities: [AskAIToolActivity]?
     var exchanges: [ChatMessage]?
@@ -59,6 +60,7 @@ final class AskAIHistoryStore {
     typealias LoadedSession = (
         session: AskAIHistorySession,
         imagesByTurn: [UUID: [AskAIImage]],
+        generatedImagesByTurn: [UUID: [AskAIImage]],
         filesByTurn: [UUID: [AskAIFile]]
     )
 
@@ -92,18 +94,6 @@ final class AskAIHistoryStore {
         let filesDir = filesDirectory(for: id)
 
         for turn in turns {
-            var filenames: [String] = []
-            if !turn.images.isEmpty {
-                try fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
-                for image in turn.images {
-                    let name = "\(image.id.uuidString).jpg"
-                    let fileURL = imagesDir.appendingPathComponent(name)
-                    if !fm.fileExists(atPath: fileURL.path) {
-                        try image.jpegData.write(to: fileURL, options: [.atomic])
-                    }
-                    filenames.append(name)
-                }
-            }
             var savedFiles: [AskAIHistoryFile] = []
             if !turn.files.isEmpty {
                 try fm.createDirectory(at: filesDir, withIntermediateDirectories: true)
@@ -132,7 +122,8 @@ final class AskAIHistoryStore {
                 wasStopped: turn.wasStopped,
                 error: turn.error,
                 usage: turn.usage,
-                imageFiles: filenames,
+                imageFiles: try saveImages(turn.images, to: imagesDir),
+                generatedImageFiles: try saveImages(turn.generatedImages, to: imagesDir),
                 files: savedFiles,
                 activities: turn.activities,
                 exchanges: turn.exchanges
@@ -168,23 +159,11 @@ final class AskAIHistoryStore {
         let imagesDir = imagesDirectory(for: id)
         let filesDir = filesDirectory(for: id)
         var imagesByTurn: [UUID: [AskAIImage]] = [:]
+        var generatedImagesByTurn: [UUID: [AskAIImage]] = [:]
         var filesByTurn: [UUID: [AskAIFile]] = [:]
         for turn in session.turns {
-            if !turn.imageFiles.isEmpty {
-                var loaded: [AskAIImage] = []
-                for filename in turn.imageFiles {
-                    let fileURL = imagesDir.appendingPathComponent(filename)
-                    guard let jpegData = try? Data(contentsOf: fileURL) else { continue }
-                    let stem = URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
-                    let imageID = UUID(uuidString: stem) ?? UUID()
-                    if let image = await AskAIImage.load(jpegData: jpegData, id: imageID) {
-                        loaded.append(image)
-                    }
-                }
-                if !loaded.isEmpty {
-                    imagesByTurn[turn.id] = loaded
-                }
-            }
+            imagesByTurn[turn.id] = await loadImages(turn.imageFiles, from: imagesDir)
+            generatedImagesByTurn[turn.id] = await loadImages(turn.generatedImageFiles ?? [], from: imagesDir)
             if let savedFiles = turn.files, !savedFiles.isEmpty {
                 var loadedFiles: [AskAIFile] = []
                 for item in savedFiles {
@@ -205,7 +184,35 @@ final class AskAIHistoryStore {
                 }
             }
         }
-        return (session, imagesByTurn, filesByTurn)
+        return (session, imagesByTurn, generatedImagesByTurn, filesByTurn)
+    }
+
+    private func saveImages(_ images: [AskAIImage], to imagesDir: URL) throws -> [String] {
+        guard !images.isEmpty else { return [] }
+        let fm = FileManager.default
+        try fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+        return try images.map { image in
+            let name = "\(image.id.uuidString).jpg"
+            let fileURL = imagesDir.appendingPathComponent(name)
+            if !fm.fileExists(atPath: fileURL.path) {
+                try image.jpegData.write(to: fileURL, options: [.atomic])
+            }
+            return name
+        }
+    }
+
+    private func loadImages(_ filenames: [String], from imagesDir: URL) async -> [AskAIImage] {
+        var loaded: [AskAIImage] = []
+        for filename in filenames {
+            let fileURL = imagesDir.appendingPathComponent(filename)
+            guard let jpegData = try? Data(contentsOf: fileURL) else { continue }
+            let stem = URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
+            let imageID = UUID(uuidString: stem) ?? UUID()
+            if let image = await AskAIImage.load(jpegData: jpegData, id: imageID) {
+                loaded.append(image)
+            }
+        }
+        return loaded
     }
 
     func delete(id: UUID) throws {

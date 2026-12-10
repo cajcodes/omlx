@@ -20,6 +20,7 @@ struct AskAIToolPrefs: Codable, Equatable, Sendable {
     var webSearch = true
     var readLinks = true
     var screenCapture = false
+    var imageGeneration = false
 
     init() {}
 
@@ -30,6 +31,7 @@ struct AskAIToolPrefs: Codable, Equatable, Sendable {
         webSearch = c.lenient(Bool.self, .webSearch) ?? fallback.webSearch
         readLinks = c.lenient(Bool.self, .readLinks) ?? fallback.readLinks
         screenCapture = c.lenient(Bool.self, .screenCapture) ?? fallback.screenCapture
+        imageGeneration = c.lenient(Bool.self, .imageGeneration) ?? fallback.imageGeneration
     }
 }
 
@@ -266,6 +268,8 @@ struct AskAIPrefs: Codable, Equatable, Sendable {
     /// sends either way.
     var sendOnEnter = false
     var screenshotMode = AskAIScreenshotMode.selection
+    var imageGenModel = AskAIImageGenModel.flux2Klein4B
+    var imageGenQuantize = 4
     var saveHistory = true
     var serverMode = AskAIServerMode.thisMac
     /// What the user typed for the other server: `host`, `host:port`, or
@@ -296,6 +300,10 @@ struct AskAIPrefs: Codable, Equatable, Sendable {
         talk = c.lenient(TalkPrefs.self, .talk) ?? fallback.talk
         sendOnEnter = c.lenient(Bool.self, .sendOnEnter) ?? fallback.sendOnEnter
         screenshotMode = c.lenient(AskAIScreenshotMode.self, .screenshotMode) ?? fallback.screenshotMode
+        imageGenModel = c.lenient(AskAIImageGenModel.self, .imageGenModel) ?? fallback.imageGenModel
+        imageGenQuantize = c.lenient(Int.self, .imageGenQuantize)
+            .flatMap { AskAIImageGenConfig.supportedQuantizations.contains($0) ? $0 : nil }
+            ?? fallback.imageGenQuantize
         saveHistory = c.lenient(Bool.self, .saveHistory) ?? fallback.saveHistory
         serverMode = c.lenient(AskAIServerMode.self, .serverMode) ?? fallback.serverMode
         remoteAddress = c.lenient(String.self, .remoteAddress) ?? fallback.remoteAddress
@@ -314,6 +322,14 @@ struct AskAIPrefs: Codable, Equatable, Sendable {
     /// The `gpu_power_limit_w` to send, clamped to what the server accepts.
     static func requestGPUPowerLimit(enabled: Bool, watts: Int) -> Int? {
         enabled ? min(max(watts, 2), 1000) : nil
+    }
+
+    var imageGenConfig: AskAIImageGenConfig {
+        get { AskAIImageGenConfig(model: imageGenModel, quantize: imageGenQuantize) }
+        set {
+            imageGenModel = newValue.model
+            imageGenQuantize = newValue.quantize
+        }
     }
 
     var defaultProfile: AskAIProfile {

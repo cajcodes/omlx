@@ -905,7 +905,7 @@ final class AskAITests: XCTestCase {
         let reloadedStore = AskAIHistoryStore(directory: dir)
         XCTAssertEqual(reloadedStore.summaries.first?.title, "What is in this screenshot?")
 
-        let (session, imagesByTurn, _) = try await reloadedStore.loadSession(id: sessionID)
+        let (session, imagesByTurn, _, _) = try await reloadedStore.loadSession(id: sessionID)
         XCTAssertEqual(session.model, "qwen-vlm")
         XCTAssertTrue(session.allowThinking)
         XCTAssertEqual(session.turns.first?.usage, usage)
@@ -1051,6 +1051,132 @@ final class AskAITests: XCTestCase {
         let id = try XCTUnwrap(controller.history.summaries.first?.id)
         let loaded = try await controller.history.loadSession(id: id)
         XCTAssertEqual(loaded.session.turns.map(\.wasStopped), [true])
+    }
+
+    func testImageToolRequiresOnlyThePrompt() throws {
+        let body = try JSONSerialization.jsonObject(with: ChatCompletionBody(
+            model: "m", messages: [ChatMessage(role: .user, content: "draw a cat")],
+            allowThinking: false, tools: [AskAITool.generateImage]
+        ).encoded()) as! [String: Any]
+        let function = (body["tools"] as! [[String: Any]])[0]["function"] as! [String: Any]
+        let parameters = function["parameters"] as! [String: Any]
+        XCTAssertEqual((parameters["properties"] as! [String: Any]).keys.sorted(), ["aspect_ratio", "prompt"])
+        XCTAssertEqual(parameters["required"] as? [String], ["prompt"])
+    }
+
+    func testImageGenerationPrefsDecode() throws {
+        let prefs = try JSONDecoder().decode(AskAIPrefs.self, from: Data("""
+            {"defaultTools":{"enabled":true,"imageGeneration":true},"imageGenModel":"z-image-turbo","imageGenQuantize":8}
+            """.utf8))
+        XCTAssertEqual(AskAITool.tools(for: prefs.defaultTools, vision: false).map(\.name),
+                       ["web_search", "fetch_url", "generate_image"])
+        XCTAssertEqual(prefs.imageGenConfig, AskAIImageGenConfig(model: .zImageTurbo, quantize: 8))
+
+        let unsupported = try JSONDecoder().decode(
+            AskAIPrefs.self, from: Data(#"{"imageGenModel":"schnell","imageGenQuantize":5}"#.utf8))
+        XCTAssertEqual(unsupported.imageGenConfig, AskAIImageGenConfig())
+    }
+
+    func testImageGeneratorRunsTheModelsTool() async throws {
+        let png = try XCTUnwrap(Self.testPNG())
+        let dir = try makeImageTool(.zImageTurbo, script: """
+            printf '%s\\n' "$@" > "$(dirname "$0")/args"
+            for output; do :; done
+            cp "$(dirname "$0")/fixture.png" "$output"
+            """)
+        try png.write(to: dir.appendingPathComponent("fixture.png"))
+
+        let image = try await LocalImageGenerator.generate(
+            prompt: " a puffin\n", aspectRatio: "9:16",
+            config: AskAIImageGenConfig(model: .zImageTurbo, quantize: 8), searchDirectories: [dir.path]
+        )
+        XCTAssertEqual(image.thumbnail.width, 8)
+        let args = try String(contentsOf: dir.appendingPathComponent("args"), encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(args.dropLast(), [
+            "--model", "z-image-turbo", "--prompt", "a puffin", "--steps", "9", "--quantize", "8",
+            "--width", "720", "--height", "1280", "--no-exif", "--low-ram", "--output",
+        ])
+    }
+
+    func testImageGeneratorReportsTheLastErrorLine() async throws {
+        let dir = try makeImageTool(.flux2Klein4B, script: """
+            printf 'Traceback\\n  File "x"\\nAccess to model is restricted.\\n\\n' >&2
+            exit 3
+            """)
+        do {
+            _ = try await LocalImageGenerator.generate(prompt: "a", aspectRatio: nil, config: AskAIImageGenConfig(),
+                                                       searchDirectories: [dir.path])
+            XCTFail("expected an error")
+        } catch let error as LocalImageGeneratorError {
+            XCTAssertEqual(error, .processFailed(status: 3, detail: "Access to model is restricted."))
+        }
+    }
+
+    func testCancellingImageGenerationEndsTheProcess() async throws {
+        let dir = try makeImageTool(.flux2Klein4B, script: """
+            echo $$ > "$(dirname "$0")/pid"
+            exec sleep 60
+            """)
+        let task = Task {
+            try await LocalImageGenerator.generate(prompt: "a", aspectRatio: nil, config: AskAIImageGenConfig(),
+                                                   searchDirectories: [dir.path])
+        }
+        let pidFile = dir.appendingPathComponent("pid")
+        let deadline = ContinuousClock.now + .seconds(5)
+        var pid: pid_t?
+        while pid == nil, ContinuousClock.now < deadline {
+            pid = (try? String(contentsOf: pidFile, encoding: .utf8)).flatMap { pid_t($0.dropLast()) }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let running = try XCTUnwrap(pid)
+        task.cancel()
+        let result = await task.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(kill(running, 0), -1)
+    }
+
+    @MainActor
+    func testGeneratedImageIsShownAndSavedButNotSentToTheModel() async throws {
+        let (_, controller) = try makeHistoryController()
+        let made = await Self.makeTestImage()
+        let image = try XCTUnwrap(made)
+        let chat = ScriptedChat([
+            [.toolCall(ChatToolCallDelta(index: 0, id: "c1", name: "generate_image",
+                                         arguments: #"{"prompt":"a snowy cabin"}"#))],
+            [.content("Here is your cabin.")],
+        ])
+        controller.conversation.begin(profile: Self.plainProfile, command: nil)
+        XCTAssertTrue(controller.conversation.send("Draw a snowy cabin", tools: [AskAITool.generateImage],
+                                                   using: chat, runner: StubImageGenToolRunner(image: image)))
+        try await waitUntilDone(controller.conversation)
+
+        let turn = try XCTUnwrap(controller.conversation.turns.first)
+        XCTAssertEqual(turn.activities, [AskAIToolActivity(kind: .image, detail: "a snowy cabin", isRunning: false)])
+        XCTAssertEqual(turn.generatedImages.map(\.id), [image.id])
+        let secondRound = chat.bodies[1]["messages"] as! [[String: Any]]
+        XCTAssertEqual(secondRound.map { $0["role"] as? String }, ["user", "assistant", "tool"])
+
+        let savedID = try XCTUnwrap(controller.currentSessionID)
+        controller.handle(.newConversation)
+        await controller.openHistorySession(savedID)
+        XCTAssertEqual(controller.conversation.turns.first?.generatedImages.map(\.jpegData), [image.jpegData])
+    }
+
+    @MainActor
+    func testStoppingDropsTheUnfinishedToolLine() async throws {
+        let conversation = AskAIConversation()
+        conversation.begin(profile: Self.plainProfile, command: nil)
+        let chat = ScriptedChat([[.toolCall(ChatToolCallDelta(index: 0, id: "c1", name: "generate_image",
+                                                              arguments: #"{"prompt":"a whale"}"#))]])
+        XCTAssertTrue(conversation.send("Draw a whale", tools: [AskAITool.generateImage],
+                                        using: chat, runner: HangingToolRunner()))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while conversation.turns[0].activities.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(conversation.turns[0].activities.map(\.isRunning), [true])
+        conversation.stop()
+        XCTAssertEqual(conversation.turns[0].activities, [])
     }
 
     @MainActor
@@ -1229,13 +1355,29 @@ final class AskAITests: XCTestCase {
         controller.conversation.stop()
     }
 
-    private static func makeTestImage() async -> AskAIImage? {
+    /// A directory with an executable script in place of the model's tool.
+    private func makeImageTool(_ model: AskAIImageGenModel, script: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AskAIImageGen-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: dir) }
+        let tool = dir.appendingPathComponent(model.executableName)
+        try Data("#!/bin/sh\n\(script)\n".utf8).write(to: tool)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        return dir
+    }
+
+    private static func testPNG() -> Data? {
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
             isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
         )
-        guard let png = rep?.representation(using: .png, properties: [:]) else { return nil }
+        return rep?.representation(using: .png, properties: [:])
+    }
+
+    private static func makeTestImage() async -> AskAIImage? {
+        guard let png = testPNG() else { return nil }
         return await AskAIImage.make(from: .data(png))
     }
 
@@ -1277,5 +1419,21 @@ private final class ScriptedChat: ChatStreaming, @unchecked Sendable {
 private struct StubToolRunner: AskAIToolRunning {
     func run(_ call: ChatToolCall) async -> AskAIToolResult {
         AskAIToolResult(text: #"{"ok":true,"results":[]}"#)
+    }
+}
+
+private struct StubImageGenToolRunner: AskAIToolRunning {
+    let image: AskAIImage
+
+    func run(_ call: ChatToolCall) async -> AskAIToolResult {
+        AskAIToolResult(text: #"{"ok":true,"note":"Generated."}"#, generatedImage: image)
+    }
+}
+
+/// Runs until the task is cancelled.
+private struct HangingToolRunner: AskAIToolRunning {
+    func run(_ call: ChatToolCall) async -> AskAIToolResult {
+        try? await Task.sleep(for: .seconds(60))
+        return AskAITool.failure("cancelled", "Cancelled.")
     }
 }
